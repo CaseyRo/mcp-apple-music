@@ -186,3 +186,23 @@ async def test_sign_in_runs_the_canary_at_once(http, configured, monkeypatch):
     await http.get("/auth/apple", params={"t": link})
     assert (await sign_in(http, link)).status_code == 200
     await asyncio.wait_for(ran.wait(), timeout=2)
+
+
+async def test_recheck_revives_a_token_apple_takes_again(http, configured, apple):
+    srv.store().set_token(APPLE_USER_TOKEN, "MUT-OLD")
+    srv.store().mark_token_invalid(APPLE_USER_TOKEN)
+    assert await srv.recheck_token()
+    assert srv.store().valid_token(APPLE_USER_TOKEN) == "MUT-OLD"
+    assert apple.sent("/v1/me/storefront")[0].headers["Music-User-Token"] == "MUT-OLD"
+    assert not await srv.recheck_token()  # nothing flagged, no probe
+    assert len(apple.sent("/v1/me/storefront")) == 1
+
+
+async def test_recheck_keeps_the_flag_when_apple_still_refuses(http, configured, apple):
+    apple.routes[("GET", "/v1/me/storefront")] = [
+        httpx.Response(403, json={"errors": [{"title": "Forbidden"}]})
+    ]
+    srv.store().set_token(APPLE_USER_TOKEN, "MUT-OLD")
+    srv.store().mark_token_invalid(APPLE_USER_TOKEN)
+    assert not await srv.recheck_token()
+    assert srv.store().valid_token(APPLE_USER_TOKEN) is None
