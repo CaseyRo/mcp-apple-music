@@ -186,6 +186,9 @@ class Store:
     def mark_token_invalid(self, name: str) -> None:
         self._db.execute("UPDATE tokens SET invalid = 1 WHERE name = ?", (name,))
 
+    def clear_token_invalid(self, name: str) -> None:
+        self._db.execute("UPDATE tokens SET invalid = 0 WHERE name = ?", (name,))
+
     # -- playlists this server may edit (design D12) --------------------------
     # Apple marks nearly every user playlist editable, so its flag can't be the
     # gate: a playlist is ours when we created it or a mirror adopted it by ID.

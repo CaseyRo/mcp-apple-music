@@ -107,6 +107,39 @@ async def _canary_loop() -> None:
         await asyncio.sleep(settings.canary_interval_seconds)
 
 
+TOKEN_RECHECK_SECONDS = 900
+
+
+async def recheck_token() -> bool:
+    """Probe a token flagged invalid once; clear the flag if Apple takes it again.
+
+    Apple's own auth outages outlast the rejection grace now and then (9 Dec 2026:
+    16 minutes of 403s), and the flag then stops every mirror until a sign-in."""
+    tok = store().token(APPLE_USER_TOKEN)
+    if not (tok and tok.invalid and developer_token()):
+        return False
+    store().clear_token_invalid(APPLE_USER_TOKEN)
+    api = apple_api()
+    api.forget_storefront()
+    try:
+        await api.storefront()
+    except AppleError as e:
+        store().mark_token_invalid(APPLE_USER_TOKEN)
+        event("token_recheck", "", ok=False, error=str(e))
+        return False
+    event("token_recheck", "", ok=True)
+    return True
+
+
+async def _token_recheck_loop() -> None:
+    while True:
+        await asyncio.sleep(TOKEN_RECHECK_SECONDS)
+        try:
+            await recheck_token()
+        except Exception as e:  # noqa: BLE001 - a recheck bug must not stop the server
+            event("token_recheck_error", "", error=repr(e))
+
+
 _after_sign_in: set[asyncio.Task] = set()  # keeps the task alive until it ends
 
 
@@ -121,6 +154,8 @@ async def _background(server):
             event("loop_not_started", "", error=str(e))
     if settings.transport == "http" and settings.canary_interval_seconds > 0:
         tasks.append(asyncio.create_task(_canary_loop()))
+    if settings.transport == "http":
+        tasks.append(asyncio.create_task(_token_recheck_loop()))
     try:
         yield {}
     finally:
