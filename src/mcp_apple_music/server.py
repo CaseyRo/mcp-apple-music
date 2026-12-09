@@ -82,6 +82,9 @@ Apple Music: search the catalog and the owner's library, and manage playlists.
 
 
 CANARY = "canary"
+CANARY_RETRY_SECONDS = (
+    900  # a failed run retries soon: one Apple 504 must not degrade /health for a day
+)
 
 
 async def run_canary() -> None:
@@ -101,10 +104,17 @@ async def _canary_once() -> None:
         event("canary_error", "", error=repr(e))
 
 
+def _canary_wait() -> float:
+    row = store().check(CANARY)
+    if row is not None and not row["ok"]:
+        return min(CANARY_RETRY_SECONDS, settings.canary_interval_seconds)
+    return settings.canary_interval_seconds
+
+
 async def _canary_loop() -> None:
     while True:
         await _canary_once()
-        await asyncio.sleep(settings.canary_interval_seconds)
+        await asyncio.sleep(_canary_wait())
 
 
 TOKEN_RECHECK_SECONDS = 900

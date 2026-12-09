@@ -154,3 +154,10 @@ asyncio.run(main())
         timeout=60,
     )
     assert out.stdout.split() == ["401", "401"], out.stderr[-500:]
+
+
+def test_failed_canary_retries_in_15_minutes(configured, monkeypatch):
+    monkeypatch.setattr(settings, "canary_interval_seconds", 86_400)
+    assert srv._canary_wait() == settings.canary_interval_seconds
+    srv.store().set_check(srv.CANARY, False, "api rail: HTTP 504")
+    assert srv._canary_wait() == srv.CANARY_RETRY_SECONDS
