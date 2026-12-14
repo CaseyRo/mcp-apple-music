@@ -9,8 +9,6 @@ Apple's developer portal.
   key that lets the server use the Apple Music API only to members.
 - An **Apple Music** subscription on the Apple ID whose library the server manages.
 - **Docker** with Compose.
-- Optional: a free **Spotify developer app**. Without it, mirrors match tracks by
-  title and artist; with it, they match exactly, by ISRC.
 
 ## 1. Create the MusicKit key
 
@@ -30,20 +28,7 @@ In the [Apple Developer portal](https://developer.apple.com/account), under
 Keep the `.p8` somewhere safe, such as a password manager, rather than in a synced
 folder. The server only needs its contents.
 
-## 2. Optional: create a Spotify app
-
-At the [Spotify developer dashboard](https://developer.spotify.com/dashboard):
-
-1. **Create app**. Give it any name and description.
-2. **Redirect URI:** `http://127.0.0.1:8000/auth/spotify/callback`. Spotify accepts
-   plain `http` only for a loopback IP written as `127.0.0.1`, not `localhost`. Behind
-   a public HTTPS address, add `https://<your host>/auth/spotify/callback` as well.
-   The current version doesn't use the redirect yet: it's for the coming Spotify-playlist
-   source, which needs the playlist owner's sign-in.
-3. Under **Which API/SDKs are you planning to use?**, tick **Web API**, then Save.
-4. Open **Settings** and copy the **Client ID** and **Client secret**.
-
-## 3. Start the server
+## 2. Start the server
 
 ```sh
 mkdir mcp-apple-music && cd mcp-apple-music
@@ -57,7 +42,6 @@ Fill in `.env`:
 - `APPLE_TEAM_ID`, `APPLE_KEY_ID`, and `APPLE_PRIVATE_KEY`, which takes the `.p8`
   contents. Paste it on one line with `\n` escapes, or just the base64 body between the
   `BEGIN` and `END` lines.
-- `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`, if you made the app.
 
 Then:
 
@@ -72,7 +56,7 @@ needed`. That's expected: the next step fixes it.
 The server binds `127.0.0.1` only, so it's reachable from this machine and nowhere
 else.
 
-## 4. Sign in to Apple Music
+## 3. Sign in to Apple Music
 
 ```sh
 docker compose exec mcp-apple-music mcp-apple-music sign-in-link apple
@@ -88,7 +72,7 @@ An agent can also get a link with the `sign_in_link` tool.
 doesn't say how long this sign-in lasts: reports range from days to six months. When
 `/health` says `expiring soon` or `invalid`, sign in the same way again.
 
-## 5. Connect an MCP client
+## 4. Connect an MCP client
 
 The MCP endpoint is `http://127.0.0.1:8000/mcp`, using the streamable HTTP transport.
 Send `Authorization: Bearer <MCP_API_KEY>`. With Claude Code:
@@ -98,7 +82,7 @@ claude mcp add --transport http apple-music http://127.0.0.1:8000/mcp \
   --header "Authorization: Bearer $MCP_API_KEY"
 ```
 
-## 6. Mirrors
+## 5. Mirrors
 
 A mirror keeps a playlist equal to the last hours of music from a source. The README's
 [Mirrors section](README.md#mirrors) explains sources, matching and adoption.
@@ -112,7 +96,7 @@ A mirror keeps a playlist equal to the last hours of music from a source. The RE
 Mirrors stay off until `MIRRORS_ENABLED=true`, because adopting writes to playlists
 people may follow.
 
-## 7. Webhook, for a feed owner who pushes tracks
+## 6. Webhook, for a feed owner who pushes tracks
 
 Set `WEBHOOK_SECRET` (`openssl rand -hex 24`) and restart. The secret is part of the
 URL, so whoever pushes needs no headers beyond the content type:
@@ -121,15 +105,17 @@ URL, so whoever pushes needs no headers beyond the content type:
 curl -X POST "https://music.example.com/hooks/$WEBHOOK_SECRET" \
   -H 'Content-Type: application/json' \
   -d '{"playlist": "rock", "id": "4uLU6hMCjMI75M1A2tKUQC",
-       "name": "Dreams", "artists": "Fleetwood Mac", "album": "Rumours", "duration": 257}'
+       "isrc": "USWB10403681", "name": "Dreams", "artists": "Fleetwood Mac", "album": "Rumours", "duration": 257}'
 ```
 
 The payload:
 - `playlist` is the mirror's `webhook_key`, which defaults to its name.
-- `id` is the Spotify track ID.
+- `id` is the Spotify track ID. It only tells repeats apart; nothing calls Spotify.
+- `isrc`, when sent, gives an exact match in the Apple catalog. Without it, the track is
+  matched on title and artists.
 - `duration` is in seconds below 10,000, otherwise in milliseconds.
 
-Only `id`, or `name` plus `artists`, is required.
+Only `name` and `artists` are required.
 
 | Answer | Meaning |
 |---|---|

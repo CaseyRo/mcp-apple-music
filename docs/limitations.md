@@ -57,7 +57,7 @@ those limits. Most of them come from Apple Music itself.
   two change between polls (every 20 s). `mirror_status` reports coverage (music received per
   hour of wall time) and the shortest gap between arrivals. A webhook push, or a feed that
   lists the last few tracks, closes the gap without code changes.
-- **Pushes without a Spotify ID are matched on title and artists only,** without an ISRC.
+- **Tracks without an `isrc` are matched on title and artists only.**
   Without a duration they count as four minutes until Apple's own duration is known.
 - **The webhook secret travels in the URL.** Proxy logs can see it. The worst a leaked
   secret allows is injecting tracks into a mirror; rotating it fixes that.

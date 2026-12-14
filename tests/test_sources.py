@@ -67,7 +67,6 @@ def item(n: int) -> dict:
             },
             ("The Fez", "Steely Dan", "The Royal Scam", None, None),
         ),
-        ({"id": SID}, ("", "", None, SID, None)),  # ID only: completed from Spotify
         ({"name": "X", "artists": ["A", "B"]}, ("X", "A, B", None, None, None)),
     ],
 )
@@ -95,8 +94,9 @@ def test_isrc_is_kept_when_valid(raw, expected):
     "payload, message",
     [
         ({"id": "../me/playlists"}, "not a Spotify track ID"),
-        ({"name": "No artists"}, "needs an `id`"),
-        ({"id": SID, "duration": "long"}, "must be a number"),
+        ({"name": "No artists"}, "needs a `name`"),
+        ({"id": SID}, "needs a `name`"),
+        ({"name": "X", "artists": "Y", "duration": "long"}, "must be a number"),
         ({"id": SID, "name": {"x": 1}}, "must be text"),
         ([], "JSON object"),
     ],
