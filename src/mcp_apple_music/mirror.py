@@ -69,6 +69,7 @@ class Track:
     album: str | None = None
     spotify_id: str | None = None
     duration_ms: int | None = None
+    isrc: str | None = None  # when the source sends it, no Spotify lookup is needed
 
     @property
     def text_key(self) -> str | None:
@@ -203,6 +204,7 @@ class Engine:
                         "artists": t.artists,
                         "album": t.album,
                         "duration_ms": t.duration_ms,
+                        "isrc": t.isrc,
                     }
                 ],
             )

@@ -71,8 +71,9 @@ class Matcher:
         title, album = entry["title"], entry["album"]
         # The feed joins artists with commas; split only when Spotify can't say.
         artists = [a.strip() for a in (entry["artists"] or "").split(",")]
-        isrc, duration = None, entry["duration_ms"]
-        if entry["spotify_id"] and self.spotify:
+        isrc, duration = entry["isrc"], entry["duration_ms"]
+        # The source's own ISRC and title make Spotify unnecessary.
+        if entry["spotify_id"] and self.spotify and not (isrc and title):
             try:
                 sp = await self.spotify.track(entry["spotify_id"])
             except SpotifyError as e:

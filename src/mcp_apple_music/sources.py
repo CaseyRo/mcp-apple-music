@@ -1,9 +1,10 @@
 """Sources turn what a station reports into Tracks (design D8).
 
 Both known payload shapes go through one normalizer:
-- feed: ``{id, name, artists, album, duration_ms}``;
-- webhook: ``{playlist, id, name, artists, album, duration}``, where ``duration``
-  below 10,000 is seconds and otherwise milliseconds.
+- feed: ``{id, name, artists, album, duration_ms, isrc}``;
+- webhook: ``{playlist, id, name, artists, album, duration, isrc}``, where
+  ``duration`` below 10,000 is seconds and otherwise milliseconds.
+``isrc`` is optional; a value that is not an ISRC is dropped, not refused.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from .mirror_config import FeedSource
 from .store import Store
 
 _SPOTIFY_ID = re.compile(r"^[0-9A-Za-z]{22}$")
+_ISRC = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$")
 SECONDS_BELOW = 10_000
 
 
@@ -57,7 +59,10 @@ def track_from_payload(obj: object) -> Track:
         if value > 0:
             duration = int(value * 1000 if value < SECONDS_BELOW else value)
     album = _text(obj.get("album"), "album") or None
-    return Track(title, artists, album, sid, duration)
+    isrc = _text(obj.get("isrc"), "isrc").upper().replace("-", "") or None
+    if isrc and not _ISRC.match(isrc):
+        isrc = None
+    return Track(title, artists, album, sid, duration, isrc)
 
 
 class Feed:

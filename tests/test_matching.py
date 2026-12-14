@@ -90,6 +90,7 @@ def entry(title="Dreams", artists="Fleetwood Mac", spotify_id=SID, **kw) -> dict
         "artists": artists,
         "album": None,
         "duration_ms": None,
+        "isrc": None,
         **kw,
     }
 
@@ -110,6 +111,13 @@ async def test_isrc_match(matcher, apple):
         200_000,
     )
     assert apple.sent(SONGS)[0].url.params["filter[isrc]"] == "USWB10403681"
+
+
+async def test_source_isrc_skips_spotify(matcher, apple, spotify):
+    apple.on("GET", SONGS, 200, {"data": [apple_song("1", "Dreams", "Fleetwood Mac")]})
+    m = await matcher(entry(isrc="USWB10403681"))
+    assert (m.apple_song_id, m.method, m.isrc) == ("1", "isrc", "USWB10403681")
+    assert spotify.calls == 0
 
 
 async def test_unrelated_artist_is_rejected(matcher, apple):
