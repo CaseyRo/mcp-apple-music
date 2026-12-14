@@ -63,26 +63,27 @@ source, for example a radio station's last 24 hours. Mirrors are defined in a YA
 MIRRORS_FILE=/config/mirrors.yaml   # or MIRRORS_CONFIG=<the same YAML on one line>
 MIRRORS_ENABLED=true           # off by default: adopting writes to playlists people follow
 WEBHOOK_SECRET=<random>        # enables POST /hooks/<secret>
-SPOTIFY_CLIENT_ID=…            # optional: ISRC matching through a Spotify app
+SPOTIFY_CLIENT_ID=…            # optional: ISRCs for tracks whose source sends none
 SPOTIFY_CLIENT_SECRET=…
 ```
 
 **Sources:**
 - **`feed`:** a JSON URL that returns one track or a list of them,
-  `{"id", "name", "artists", "album", "duration_ms"}`. It's polled every `interval_seconds`
+  `{"id", "name", "artists", "album", "duration_ms", "isrc"}`. It's polled every `interval_seconds`
   (default 20), and whatever wasn't in the previous response is new. Redirects are
   followed on every poll.
 - **`webhook`:** tracks are pushed to `POST /hooks/<secret>` as
-  `{"playlist": "<webhook_key>", "id", "name", "artists", "album", "duration"}`, where a
-  `duration` below 10,000 is read as seconds. Only `id`, or `name` plus `artists`, is
-  required.
+  `{"playlist": "<webhook_key>", "id", "name", "artists", "album", "duration", "isrc"}`,
+  where a `duration` below 10,000 is read as seconds. Only `id`, or `name` plus `artists`,
+  is required. A value in `isrc` that is not an ISRC is ignored.
   - Every mirror accepts pushes under its `webhook_key` (default: its name), including
     feed mirrors. The same track arriving twice within an hour, by push and by feed,
     counts once.
 - **`spotify`:** a Spotify playlist read with its owner's login. Coming next; such mirrors
   are skipped until then.
 
-**Matching:** Spotify ID → ISRC → the Apple catalog. Without an ISRC match, a title search
+**Matching:** the source's `isrc` (or, when it sends none, the Spotify ID → ISRC through
+the Spotify app) → the Apple catalog. Without an ISRC match, a title search
 is accepted only for the same title (version suffixes ignored) by an overlapping artist.
 No other version is ever substituted. A track Apple lacks is left out, still counts toward
 the window's length, and is listed by `mirror_status`.

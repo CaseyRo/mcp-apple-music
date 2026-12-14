@@ -77,6 +77,21 @@ def test_both_payload_shapes(payload, expected):
 
 
 @pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("GBAHS0500151", "GBAHS0500151"),
+        ("gb-ahs-05-00151", "GBAHS0500151"),
+        ("not an isrc", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_isrc_is_kept_when_valid(raw, expected):
+    t = track_from_payload({"name": "Hard to Beat", "artists": "Hard-Fi", "isrc": raw})
+    assert t.isrc == expected
+
+
+@pytest.mark.parametrize(
     "payload, message",
     [
         ({"id": "../me/playlists"}, "not a Spotify track ID"),
