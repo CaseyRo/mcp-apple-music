@@ -46,7 +46,6 @@ from .rails import (
 )
 from .scheduler import Scheduler
 from .sources import Feed, track_from_payload
-from .spotify import SpotifyClient
 from .store import APPLE_USER_TOKEN, LINK_TTL_SECONDS, Store
 from .usage import UsageMiddleware
 
@@ -244,16 +243,8 @@ def mirrors() -> list[Mirror]:
 
 
 @functools.cache
-def spotify() -> SpotifyClient | None:
-    secret = settings.spotify_client_secret.get_secret_value()
-    if not (settings.spotify_client_id and secret):
-        return None
-    return SpotifyClient(settings.spotify_client_id, secret)
-
-
-@functools.cache
 def engine() -> Engine:
-    return Engine(store(), library(), Matcher(apple_api(), store(), spotify()))
+    return Engine(store(), library(), Matcher(apple_api(), store()))
 
 
 @functools.cache
@@ -306,15 +297,10 @@ def _credentials() -> dict:
             "obtained_at": _ts(tok.obtained_at),
             "age_days": int(age),
         }
-    sp = bool(
-        settings.spotify_client_id and settings.spotify_client_secret.get_secret_value()
-    )
     return {
         "developer_token": developer,
         "web_player_token": web,
         "apple_user_token": user,
-        "spotify_app": {"state": "configured" if sp else "missing"},
-        "spotify_owner_login": {"state": "not used"},  # until a Spotify source exists
     }
 
 

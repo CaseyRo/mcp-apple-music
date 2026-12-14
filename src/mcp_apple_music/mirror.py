@@ -69,7 +69,7 @@ class Track:
     album: str | None = None
     spotify_id: str | None = None
     duration_ms: int | None = None
-    isrc: str | None = None  # when the source sends it, no Spotify lookup is needed
+    isrc: str | None = None
 
     @property
     def text_key(self) -> str | None:
@@ -96,7 +96,7 @@ class Match:
     duration_ms: int | None = None
     isrc: str | None = None
     reason: str | None = None  # why there is no Apple song
-    title: str | None = None  # details completed from Spotify for an ID-only push
+    title: str | None = None  # the details matched on, for logs and status
     artists: str | None = None
     album: str | None = None
 

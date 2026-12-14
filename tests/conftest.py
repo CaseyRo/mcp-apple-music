@@ -37,7 +37,6 @@ def isolated_state(request, tmp_path, monkeypatch):
         srv.apple_web,
         srv.library,
         srv.mirrors,
-        srv.spotify,
         srv.engine,
         srv.scheduler,
     )

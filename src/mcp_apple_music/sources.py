@@ -47,8 +47,8 @@ def track_from_payload(obj: object) -> Track:
         _text(obj.get("name"), "name"),
         _text(obj.get("artists"), "artists"),
     )
-    if not sid and not (title and artists):
-        raise ValueError("a track needs an `id`, or a `name` and `artists`")
+    if not (title and artists):
+        raise ValueError("a track needs a `name` and `artists`")
     raw = obj.get("duration_ms", obj.get("duration"))
     duration = None
     if raw not in (None, ""):

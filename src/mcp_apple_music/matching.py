@@ -1,4 +1,4 @@
-"""Finding the Apple song for a window entry (design D7): Spotify ID → ISRC →
+"""Finding the Apple song for a window entry (design D7): the source's ISRC →
 Apple catalog, else a strict title-and-artist search. No other version is ever
 substituted: no acceptable match means the track is unavailable."""
 
@@ -10,7 +10,6 @@ from . import models as mo
 from .apple_api import AppleMusicAPI
 from .mirror import Match, _fold, event
 from .rails import AppleError, RateLimited, UserTokenMissing, UserTokenRejected
-from .spotify import SpotifyClient, SpotifyError
 from .store import Store
 
 MISS_TTL_SECONDS = 86_400
@@ -34,17 +33,14 @@ class Matcher:
         self,
         api: AppleMusicAPI,
         store: Store,
-        spotify: SpotifyClient | None = None,
         miss_ttl: float = MISS_TTL_SECONDS,
     ) -> None:
         self.api = api
         self.store = store
-        self.spotify = spotify
         self.miss_ttl = miss_ttl
 
     async def __call__(self, entry) -> Match:
         key = entry["key"] or ""
-        # An ID-only push needs Spotify's details, which the cache doesn't keep.
         use_cache = key and entry["title"]
         cached = self.store.cached_match(key, self.miss_ttl) if use_cache else None
         if cached:
@@ -69,26 +65,12 @@ class Matcher:
 
     async def _find(self, entry) -> Match:
         title, album = entry["title"], entry["album"]
-        # The feed joins artists with commas; split only when Spotify can't say.
+        # The feed joins artists with commas.
         artists = [a.strip() for a in (entry["artists"] or "").split(",")]
         isrc, duration = entry["isrc"], entry["duration_ms"]
-        # The source's own ISRC and title make Spotify unnecessary.
-        if entry["spotify_id"] and self.spotify and not (isrc and title):
-            try:
-                sp = await self.spotify.track(entry["spotify_id"])
-            except SpotifyError as e:
-                event(
-                    "spotify_lookup_failed",
-                    entry["mirror"],
-                    spotify_id=entry["spotify_id"],
-                    error=str(e),
-                )
-            else:
-                title, artists, album = sp["title"] or title, sp["artists"], sp["album"]
-                isrc, duration = sp["isrc"], duration or sp["duration_ms"]
         details = {"title": title, "artists": ", ".join(artists), "album": album}
         if not title:
-            return Match(None, reason="no title, and Spotify could not complete it")
+            return Match(None, reason="no title")
         try:
             if isrc:
                 read = await self.api.songs_by_isrc([isrc])

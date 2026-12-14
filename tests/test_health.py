@@ -14,7 +14,6 @@ from mcp_apple_music.store import APPLE_USER_TOKEN
 SECRETS = {
     "mcp_api_key": "api-key-do-not-show",
     "webhook_secret": "webhook-secret-do-not-show",
-    "spotify_client_secret": "spotify-secret-do-not-show",
 }
 
 
@@ -25,7 +24,6 @@ def configured(monkeypatch, keypair):
     monkeypatch.setattr(
         settings, "apple_private_key", type(settings.apple_private_key)(keypair[0])
     )
-    monkeypatch.setattr(settings, "spotify_client_id", "spotify-id")
     for name, value in SECRETS.items():
         monkeypatch.setattr(settings, name, type(getattr(settings, name))(value))
     srv.store().set_token(APPLE_USER_TOKEN, "MUT-do-not-show")
@@ -46,8 +44,6 @@ async def test_healthy(configured):
         "developer_token": "valid",
         "web_player_token": "not fetched yet",
         "apple_user_token": "valid",
-        "spotify_app": "configured",
-        "spotify_owner_login": "not used",
     }
     assert body["canary"]["state"] == "ok"
 

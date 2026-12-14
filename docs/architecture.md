@@ -21,7 +21,6 @@ flowchart LR
     hook --> engine
     engine <--> db
     tools <--> db
-    engine -- "ISRC lookup" --> spotify["Spotify Web API<br/>client credentials"]
     engine -- "search, ISRC, create, append" --> api["api.music.apple.com<br/>developer token"]
     engine -- "remove, rename, describe, delete" --> web["amp-api.music.apple.com<br/>web-player token"]
     tools --> api
@@ -63,9 +62,9 @@ sequenceDiagram
     participant E as Mirror engine
     participant DB as SQLite
     participant A as Apple Music
-    S->>E: track (Spotify ID, title, artists, duration)
+    S->>E: track (ISRC, title, artists, duration)
     E->>DB: arrival, unless the same track came within the hour
-    E->>A: match: Spotify ID, ISRC, Apple catalog (title search as fallback)
+    E->>A: match: ISRC in the Apple catalog (title search as fallback)
     E->>DB: window = last 24 h of music, oldest marked expired
     E->>A: read the playlist
     Note over E: compare by song counts: expired copies are the topmost

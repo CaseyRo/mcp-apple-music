@@ -98,7 +98,7 @@ async def test_bad_bodies(http, configured):
     ).status_code == 413
     assert (await http.post(f"/hooks/{SECRET}", content=b"{nope")).status_code == 400
     resp = await http.post(f"/hooks/{SECRET}", json={"playlist": "music"})
-    assert resp.status_code == 400 and "needs an `id`" in resp.json()["error"]
+    assert resp.status_code == 400 and "needs a `name`" in resp.json()["error"]
 
 
 async def test_invalid_mirrors_file_is_503(http, configured, tmp_path):
