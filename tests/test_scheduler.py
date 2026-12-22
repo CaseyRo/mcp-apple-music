@@ -152,6 +152,69 @@ async def test_other_apple_errors_retry_after_a_minute(loop, clock):
     assert len(loop.engine.syncs) == 2
 
 
+async def test_failing_sync_backs_off_to_an_hour_and_resets(loop, clock):
+    waits = [60, 120, 240, 480, 960, 1920, 3600, 3600]
+    loop.engine.raises = [AppleError("api", 500, "Server error") for _ in waits]
+    await loop.step(ROCK)
+    for n, wait in enumerate(waits, 1):
+        assert loop.next_attempt("rock") == wait
+        clock.now += wait - 1
+        await loop.step(ROCK)
+        assert len(loop.engine.syncs) == n  # not yet
+        clock.now += 1
+        await loop.step(ROCK)
+        assert len(loop.engine.syncs) == n + 1
+    assert loop.next_attempt("rock") is None  # the last one succeeded
+    loop.engine.raises = [AppleError("api", 500, "Server error")]
+    loop.wake("rock")
+    await loop.step(ROCK)
+    assert loop.next_attempt("rock") == 60
+
+
+@pytest.mark.parametrize(
+    ("error", "wait"),
+    [
+        (AppleError("api", 500, "Server error"), 60),
+        (UserTokenMissing("api", None, "not signed in"), SIGN_IN_RETRY_SECONDS),
+        (RateLimited("api", 429, "Too Many Requests"), BACKOFF_SECONDS),
+    ],
+)
+async def test_loop_retries_a_failed_manual_sync(loop, clock, error, wait):
+    await loop.step(ROCK)
+    loop.engine.raises = [error]
+    with pytest.raises(AppleError):
+        await loop.sync(ROCK)  # sync_mirror, with nothing new and no reconcile due
+    assert loop.next_attempt("rock") == wait
+    clock.now += wait
+    await loop.step(ROCK)
+    assert len(loop.engine.syncs) == 3
+
+
+async def test_another_mirrors_429_is_no_next_attempt_of_a_healthy_one(loop, clock):
+    await loop.step(ROCK)
+    loop.backoff_until["api"] = clock.now + BACKOFF_SECONDS
+    assert loop.next_attempt("rock") is None
+    loop.wake("rock")  # now a sync does wait for the pause
+    assert loop.next_attempt("rock") == BACKOFF_SECONDS
+
+
+async def test_failing_feed_backs_off_and_a_manual_poll_resets_it(loop, clock):
+    waits = [20, 40, 80, 160, 300, 300]
+    loop.feed.responses = [SourceError("down") for _ in waits]
+    await loop.step(ROCK)
+    for n, wait in enumerate(waits, 1):
+        assert loop.next_attempt("rock") == wait
+        clock.now += wait - 1
+        await loop.step(ROCK)
+        assert loop.feed.polls == n
+        if n < len(waits):
+            clock.now += 1
+            await loop.step(ROCK)
+    await loop.poll(ROCK)  # sync_mirror, before the next attempt is due
+    assert loop.next_attempt("rock") is None
+    assert await loop.step(ROCK) == 20  # back on the feed's own interval
+
+
 async def test_feed_failure_is_recorded_and_polling_goes_on(loop, clock):
     loop.feed.responses = [SourceError("feed https://radio.example/rock.json: down")]
     await loop.step(ROCK)
@@ -161,7 +224,7 @@ async def test_feed_failure_is_recorded_and_polling_goes_on(loop, clock):
     assert loop.feed.polls == 2
 
 
-def test_spotify_mirrors_wait_for_their_source(clock, capsys):
+async def test_spotify_mirrors_wait_for_their_source(clock, capsys):
     fav = Mirror.model_validate(
         {
             "name": "fav",
@@ -172,6 +235,7 @@ def test_spotify_mirrors_wait_for_their_source(clock, capsys):
     s = Scheduler(FakeEngine(), FakeFeed(), [ROCK, fav], clock=clock)
     assert [m.name for m in s.mirrors] == ["rock"]
     assert "source_unsupported" in capsys.readouterr().err
+    await s.sync(fav)  # by hand it still answers
 
 
 async def test_loop_starts_once(loop):

@@ -34,6 +34,11 @@ those limits. Most of them come from Apple Music itself.
   same recording from another release, Apple puts that copy in rather than the one sent. The
   server follows what Apple lists.
 
+- **A mirror that keeps failing is tried less often.** A failed sync is retried after 1
+  minute, then 2, 4, 8, up to every hour, so a playlist can lag up to an hour behind after
+  Apple recovers. `mirror_status` shows the next attempt; `sync_mirror` tries at once, and a
+  success resets the wait. A missing sign-in is checked every five minutes.
+
 ## Listening while the playlist changes
 
 - **The top track is always the next to leave.** If it's playing when it's removed, the
@@ -57,6 +62,8 @@ those limits. Most of them come from Apple Music itself.
   two change between polls (every 20 s). `mirror_status` reports coverage (music received per
   hour of wall time) and the shortest gap between arrivals. A webhook push, or a feed that
   lists the last few tracks, closes the gap without code changes.
+- **A failing feed is polled less often,** from its own interval up to every 5 minutes. The
+  songs played between its recovery and the next poll are missed too.
 - **Tracks without an `isrc` are matched on title and artists only.**
   Without a duration they count as four minutes until Apple's own duration is known.
 - **The webhook secret travels in the URL.** Proxy logs can see it. The worst a leaked

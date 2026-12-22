@@ -48,7 +48,7 @@ idempotent: after an error, read the playlist before retrying.
 | `add_tracks` | `{"playlist_id": "p.mine", "song_ids": ["100"], "isrcs": ["USQX91300108", "usqx91300108", "GBAYE0000001", "abc"]}` | Where each song landed; unmatched and invalid ISRCs listed. At most 25 per call. |
 | `remove_tracks` | `{"playlist_id": "p.mine", "positions": [2]}` | What was removed from which position. A lower copy of a repeated song is refused. |
 | `sign_in_link` | `{}` | A single-use, 15-minute link to the Apple Music sign-in page, for a person to open. |
-| `mirror_status` | `{"name": "rock"}` | Window size, last sync and error, source coverage, tracks Apple lacks, ambiguous matches, recent repairs. |
+| `mirror_status` | `{"name": "rock"}` | Window size, last sync and error, next attempt when failing, source coverage, tracks Apple lacks, ambiguous matches, recent repairs. |
 | `mirror_audit` | `{"name": "rock", "hours": 72}` | Per-day counts of tracks added, removed and skipped, repairs and errors, the latest changes, and `in_step`. |
 | `sync_mirror` | `{"name": "rock"}` | Polls and syncs now; the tracks added, removed and failed. Needs `MIRRORS_ENABLED=true`. |
 
