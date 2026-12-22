@@ -224,7 +224,7 @@ async def test_feed_failure_is_recorded_and_polling_goes_on(loop, clock):
     assert loop.feed.polls == 2
 
 
-def test_spotify_mirrors_wait_for_their_source(clock, capsys):
+async def test_spotify_mirrors_wait_for_their_source(clock, capsys):
     fav = Mirror.model_validate(
         {
             "name": "fav",
@@ -235,6 +235,7 @@ def test_spotify_mirrors_wait_for_their_source(clock, capsys):
     s = Scheduler(FakeEngine(), FakeFeed(), [ROCK, fav], clock=clock)
     assert [m.name for m in s.mirrors] == ["rock"]
     assert "source_unsupported" in capsys.readouterr().err
+    await s.sync(fav)  # by hand it still answers
 
 
 async def test_loop_starts_once(loop):

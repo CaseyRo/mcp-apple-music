@@ -107,7 +107,7 @@ class Scheduler:
             raise RateLimited(
                 API, 429, "backing off after a 429; retry in a few minutes"
             )
-        st = self._state[m.name]
+        st = self._state.get(m.name) or _State()  # the loop skips spotify mirrors
         try:
             result = await self.engine.sync(m, removals=not self.backing_off(WEB))
         except AppleError as e:
