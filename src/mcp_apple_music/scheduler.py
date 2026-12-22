@@ -110,18 +110,18 @@ class Scheduler:
         st = self._state[m.name]
         try:
             result = await self.engine.sync(m, removals=not self.backing_off(WEB))
-        except RateLimited as e:
-            self.backoff_until[e.rail] = self.clock() + BACKOFF_SECONDS
-            event("backoff", m.name, rail=e.rail, seconds=BACKOFF_SECONDS)
-            raise
-        except (UserTokenMissing, UserTokenRejected):
-            st.not_before = self.clock() + SIGN_IN_RETRY_SECONDS
-            raise
-        except AppleError:
-            st.sync_failures += 1
-            st.not_before = self.clock() + _retry_delay(
-                RETRY_SECONDS, st.sync_failures, RETRY_MAX_SECONDS
-            )
+        except AppleError as e:
+            st.dirty = True  # so the loop tries again, after a manual sync too
+            if isinstance(e, RateLimited):
+                self.backoff_until[e.rail] = self.clock() + BACKOFF_SECONDS
+                event("backoff", m.name, rail=e.rail, seconds=BACKOFF_SECONDS)
+            elif isinstance(e, UserTokenMissing | UserTokenRejected):
+                st.not_before = self.clock() + SIGN_IN_RETRY_SECONDS
+            else:
+                st.sync_failures += 1
+                st.not_before = self.clock() + _retry_delay(
+                    RETRY_SECONDS, st.sync_failures, RETRY_MAX_SECONDS
+                )
             raise
         st.sync_failures, st.not_before = 0, 0.0
         return result
@@ -132,7 +132,7 @@ class Scheduler:
         if st is None:
             return None
         sync_at = max(st.not_before, self.backoff_until.get(API, 0.0))
-        waits = [sync_at - now] if sync_at > now else []
+        waits = [sync_at - now] if st.dirty and sync_at > now else []
         if st.poll_failures:
             waits.append(max(0.0, st.next_poll - now))
         return min(waits, default=None)
@@ -149,7 +149,7 @@ class Scheduler:
                 await self.sync(m)
                 st.next_reconcile = now + m.reconcile_seconds
             except AppleError:  # sync() has set when to try again
-                st.dirty = True
+                pass
         polls = [st.next_poll] if isinstance(m.source, FeedSource) else []
         upcoming = [
             t

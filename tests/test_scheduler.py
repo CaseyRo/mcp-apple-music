@@ -171,6 +171,33 @@ async def test_failing_sync_backs_off_to_an_hour_and_resets(loop, clock):
     assert loop.next_attempt("rock") == 60
 
 
+@pytest.mark.parametrize(
+    ("error", "wait"),
+    [
+        (AppleError("api", 500, "Server error"), 60),
+        (UserTokenMissing("api", None, "not signed in"), SIGN_IN_RETRY_SECONDS),
+        (RateLimited("api", 429, "Too Many Requests"), BACKOFF_SECONDS),
+    ],
+)
+async def test_loop_retries_a_failed_manual_sync(loop, clock, error, wait):
+    await loop.step(ROCK)
+    loop.engine.raises = [error]
+    with pytest.raises(AppleError):
+        await loop.sync(ROCK)  # sync_mirror, with nothing new and no reconcile due
+    assert loop.next_attempt("rock") == wait
+    clock.now += wait
+    await loop.step(ROCK)
+    assert len(loop.engine.syncs) == 3
+
+
+async def test_another_mirrors_429_is_no_next_attempt_of_a_healthy_one(loop, clock):
+    await loop.step(ROCK)
+    loop.backoff_until["api"] = clock.now + BACKOFF_SECONDS
+    assert loop.next_attempt("rock") is None
+    loop.wake("rock")  # now a sync does wait for the pause
+    assert loop.next_attempt("rock") == BACKOFF_SECONDS
+
+
 async def test_failing_feed_backs_off_and_a_manual_poll_resets_it(loop, clock):
     waits = [20, 40, 80, 160, 300, 300]
     loop.feed.responses = [SourceError("down") for _ in waits]
