@@ -152,6 +152,42 @@ async def test_other_apple_errors_retry_after_a_minute(loop, clock):
     assert len(loop.engine.syncs) == 2
 
 
+async def test_failing_sync_backs_off_to_an_hour_and_resets(loop, clock):
+    waits = [60, 120, 240, 480, 960, 1920, 3600, 3600]
+    loop.engine.raises = [AppleError("api", 500, "Server error") for _ in waits]
+    await loop.step(ROCK)
+    for n, wait in enumerate(waits, 1):
+        assert loop.next_attempt("rock") == wait
+        clock.now += wait - 1
+        await loop.step(ROCK)
+        assert len(loop.engine.syncs) == n  # not yet
+        clock.now += 1
+        await loop.step(ROCK)
+        assert len(loop.engine.syncs) == n + 1
+    assert loop.next_attempt("rock") is None  # the last one succeeded
+    loop.engine.raises = [AppleError("api", 500, "Server error")]
+    loop.wake("rock")
+    await loop.step(ROCK)
+    assert loop.next_attempt("rock") == 60
+
+
+async def test_failing_feed_backs_off_and_a_manual_poll_resets_it(loop, clock):
+    waits = [20, 40, 80, 160, 300, 300]
+    loop.feed.responses = [SourceError("down") for _ in waits]
+    await loop.step(ROCK)
+    for n, wait in enumerate(waits, 1):
+        assert loop.next_attempt("rock") == wait
+        clock.now += wait - 1
+        await loop.step(ROCK)
+        assert loop.feed.polls == n
+        if n < len(waits):
+            clock.now += 1
+            await loop.step(ROCK)
+    await loop.poll(ROCK)  # sync_mirror, before the next attempt is due
+    assert loop.next_attempt("rock") is None
+    assert await loop.step(ROCK) == 20  # back on the feed's own interval
+
+
 async def test_feed_failure_is_recorded_and_polling_goes_on(loop, clock):
     loop.feed.responses = [SourceError("feed https://radio.example/rock.json: down")]
     await loop.step(ROCK)

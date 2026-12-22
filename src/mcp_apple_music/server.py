@@ -359,7 +359,7 @@ async def health_check(request: Request) -> JSONResponse:
     )
 
 
-# One failed sync (a feed hiccup, an Apple 500) is retried within minutes; /health
+# One failure (a feed hiccup, an Apple 500) is retried within a minute; /health
 # names a mirror only once its failures have lasted three Gatus checks.
 FAILING_GRACE_SECONDS = 15 * 60
 
@@ -1281,6 +1281,9 @@ class MirrorInfo(BaseModel):
     last_error: str | None = Field(
         description="The last failure, if it came after the last successful sync."
     )
+    next_attempt: str | None = Field(
+        description="When a failed poll or sync is tried again; None if none waits."
+    )
     coverage: float | None = Field(
         description="Music received per hour of wall time over the last 24 h; near "
         "1.0 when nothing is missed. None in the first hour."
@@ -1352,6 +1355,7 @@ def _mirror_info(m: Mirror) -> MirrorInfo:
     cov, gap = coverage(st, m, now)
     full_day = bool(row) and now - row["created_at"] >= 86_400
     source = f"feed: {m.source.url}" if m.source.type == "feed" else m.source.type
+    wait = scheduler().next_attempt(m.name) if settings.mirrors_enabled else None
     return MirrorInfo(
         name=m.name,
         source=source,
@@ -1361,6 +1365,7 @@ def _mirror_info(m: Mirror) -> MirrorInfo:
         window_limit_hours=round(m.window_seconds / 3600, 2),
         last_sync=_iso(row["last_sync"]) if row else None,
         last_error=row["last_error"] if _failing(row) else None,
+        next_attempt=_iso(now + wait) if wait is not None else None,
         coverage=round(cov, 3) if cov is not None else None,
         possibly_missing_tracks=full_day
         and cov is not None
@@ -1392,8 +1397,8 @@ def _mirror_info(m: Mirror) -> MirrorInfo:
 
 @mcp.tool(tags=_TAGS, annotations=ToolAnnotations(title="Mirror status", **_READ))
 async def mirror_status(name: str | None = None) -> MirrorStatus:
-    """[apple-music] Each mirror's source, playlist, window, last sync and error,
-    source coverage, tracks Apple lacks, ambiguous matches and recent repairs.
+    """[apple-music] Each mirror's source, playlist, window, last sync, error and
+    next attempt, source coverage, tracks Apple lacks, ambiguous matches and recent repairs.
     Omit `name` for all mirrors."""
     try:
         chosen = _selected(name)

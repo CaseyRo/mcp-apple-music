@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 
 import httpx
 import pytest
@@ -12,6 +13,7 @@ from fastmcp.exceptions import ToolError
 import mcp_apple_music.server as srv
 from mcp_apple_music.config import settings
 from mcp_apple_music.mirror import Engine, Track
+from mcp_apple_music.rails import AppleError
 from mcp_apple_music.scheduler import Scheduler
 
 from .test_mirror import FakeApple, Matcher
@@ -104,6 +106,24 @@ async def test_status_for_one_mirror(configured, apple, matcher):
         == "no ISRC match and no acceptable title match"
     )
     assert info["recent_repairs"][0].endswith("removed stray: X (X)")
+
+
+async def test_status_shows_the_next_attempt_of_a_failing_mirror(
+    configured, apple, monkeypatch
+):
+    async def down(*_) -> None:
+        raise AppleError("api", 500, "Unable to update tracks")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(configured, "setup", down)
+        out = await call("sync_mirror", {"name": "rock"})
+        assert "Unable to update tracks" in out["results"][0]["error"]
+    (info,) = (await call("mirror_status", {"name": "rock"}))["mirrors"]
+    wait = datetime.fromisoformat(info["next_attempt"]).timestamp() - time.time()
+    assert info["last_error"] and 50 < wait <= 60
+    await call("sync_mirror", {"name": "rock"})
+    (info,) = (await call("mirror_status", {"name": "rock"}))["mirrors"]
+    assert info["last_error"] is None and info["next_attempt"] is None
 
 
 async def test_unavailable_report_survives_a_restart(
