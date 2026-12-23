@@ -11,6 +11,7 @@ on:
       - '*.md'
       - 'docs/**'
       - 'tests/**'
+  workflow_dispatch: # dependabot-automerge.yml starts this after a merge
 
 concurrency:
   group: release-${{ github.ref }}
