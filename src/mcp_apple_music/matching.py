@@ -28,6 +28,54 @@ def artists_overlap(artists: list[str], song: mo.Song) -> bool:
     return any(mo.matches(a, song.artist, *song.featured) for a in artists if a)
 
 
+# For `match_songs`, which offers a guess and says so; the mirrors never guess.
+_REMASTER = re.compile(
+    r"\b(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?\b",
+    re.IGNORECASE,
+)
+_ARTISTS = re.compile(
+    r"\s*(?:[,;&+/]|\b(?:and|en|und|feat\.?|ft\.?|featuring)(?=\s))\s*", re.IGNORECASE
+)
+
+
+def split_artists(line: str) -> list[str]:
+    """ "Florence and the Machine" -> Florence, Machine: lists and Apple join artists
+    in different ways, so each is looked for on its own."""
+    names = (re.sub(r"(?i)^the\s+", "", n.strip()) for n in _ARTISTS.split(line))
+    return [n for n in names if n] or [line]
+
+
+def _plain(title: str) -> str:
+    return norm_title(title.replace("&", " and ")) or _fold(title)
+
+
+def _version(title: str) -> set[str]:
+    """What sets a version apart ("live", "remix", "pt 2"), without featured artists
+    and remasters."""
+    rest = _REMASTER.sub("", mo._FEATURED.sub("", title))
+    extra = _BRACKETS.findall(rest) + _SUFFIX.findall(rest)
+    return set(re.findall(r"\w+", _fold(" ".join(extra))))
+
+
+def rank(title: str, artist: str, songs: list[mo.Song]) -> tuple[bool, list[mo.Song]]:
+    """The songs that may be ``title`` by ``artist``, best first, and whether the first
+    one surely is: same title, every artist credited, same version."""
+    wanted, names = _plain(title), split_artists(artist)
+    ranked = []
+    for s in songs:
+        found = _plain(s.title)
+        if not (wanted in found or found in wanted) or not artists_overlap(names, s):
+            continue
+        doubts = (
+            wanted != found,
+            not all(artists_overlap([n], s) for n in names),
+            _version(title) != _version(s.title),
+        )
+        ranked.append((doubts, s))
+    ranked.sort(key=lambda r: r[0])  # stable: Apple's order among equals
+    return bool(ranked) and not any(ranked[0][0]), [s for _, s in ranked]
+
+
 class Matcher:
     def __init__(
         self,

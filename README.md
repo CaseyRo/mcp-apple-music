@@ -29,7 +29,7 @@ Two rules shape every tool:
 - **Editing:** the server only changes playlists it created (or that a mirror adopted).
   `list_playlists` shows which ones are `editable`; for any other playlist, create a new one.
 - **Two kinds of ID:** `add_tracks` takes catalog IDs (`catalog_id` from `search`,
-  `lookup_isrc` or `get_playlist`); `remove_tracks` takes positions or track `id`s from
+  `match_songs`, `lookup_isrc` or `get_playlist`); `remove_tracks` takes positions or track `id`s from
   `get_playlist`. Copies of a song in a playlist share one ID, and Apple removes the topmost.
 
 Adds and removals succeed only once a re-read of the playlist shows them. An add that landed
@@ -39,6 +39,7 @@ not idempotent: after an error, read the playlist before retrying.
 | Tool | Example call | What comes back |
 |---|---|---|
 | `search` | `{"query": "Dopamine", "artist": "EYLR"}` | Songs where any credited artist matches, featured ones included: "Dopamine (feat. EYLR)". |
+| `match_songs` | `{"songs": [{"title": "Dreams", "artist": "Fleetwood Mac"}]}` | The Apple Music song for each title and artist, `sure`, `unsure` (with up to two alternatives) or `none`. At most 25 per call. |
 | `lookup_isrc` | `{"isrcs": ["usqx91300108", "USWB1-0400052", "GBAYE0000001", "abc"]}` | The matched songs in input order, `unmatched` ISRCs, and `invalid` inputs. |
 | `list_playlists` | `{"name_contains": "road"}` | Library playlists with track counts and `editable`. |
 | `get_playlist` | `{"playlist_id": "p.mine", "offset": 2, "limit": 2}` | Tracks with their `position`, plus `total` and `truncated`. |

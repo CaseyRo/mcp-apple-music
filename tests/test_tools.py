@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+import asyncio
 import json
 import time
 
@@ -16,6 +17,7 @@ from mcp_apple_music.apple_api import AppleMusicAPI
 from mcp_apple_music.apple_web import AppleWebPlayer
 from mcp_apple_music.config import settings
 from mcp_apple_music.library import Library
+from mcp_apple_music.rails import Read
 from mcp_apple_music.store import APPLE_USER_TOKEN
 
 from .fakes import Apple, Playlist, playlist_track, serve_web_player, web_token
@@ -211,6 +213,90 @@ async def test_library_scope(rails):
 async def test_search_needs_something_to_look_for(rails):
     with pytest.raises(ToolError, match="query, an artist or an album"):
         await call("search", {})
+
+
+def catalog(rails, *songs: dict, refuse: str = "\0") -> None:
+    """A search that finds songs having every word asked for, as Apple's does."""
+
+    def search(request: httpx.Request) -> httpx.Response:
+        words = request.url.params["term"].casefold().split()
+        if refuse in words:
+            return httpx.Response(400, json={"errors": [{"detail": "Invalid term"}]})
+        hits = [
+            s
+            for s in songs
+            if all(
+                w in " ".join(map(str, s["attributes"].values())).casefold()
+                for w in words
+            )
+        ]
+        return httpx.Response(200, json={"results": {"songs": {"data": hits}}})
+
+    rails.routes[("GET", SEARCH)] = [search]
+
+
+async def test_match_songs(rails):
+    catalog(
+        rails,
+        cat_song("1", "Dreams (Live)", "Fleetwood Mac"),
+        cat_song("2", "Dreams", "Fleetwood Mac"),
+        *(cat_song(f"3{i}", f"War (Live {i})", "Bruce Springsteen") for i in range(4)),
+        cat_song("4", "Under Pressure", "Queen"),
+        refuse="bogus",
+    )
+    asked = [
+        ("Dreams", "Fleetwood Mac"),
+        ("War", "Bruce Springsteen"),
+        ("Under Pressure", "Queen & Someone Else"),
+        ("Nothing", "Nobody"),
+        ("Bogus", "X"),
+    ]
+    out = await call(
+        "match_songs", {"songs": [{"title": t, "artist": a} for t, a in asked]}
+    )
+    assert [(x["title"], x["artist"]) for x in out["matches"]] == asked
+    assert [
+        (x["match"], x["song"] and x["song"]["catalog_id"], len(x["alternatives"]))
+        for x in out["matches"]
+    ] == [
+        ("sure", "2", 0),
+        ("unsure", "30", 2),
+        ("unsure", "4", 0),  # found by the first artist, on the second search
+        ("none", None, 0),
+        ("none", None, 0),
+    ]
+    assert out["matches"][4]["reason"] == "Apple refused the search: Invalid term"
+    assert out["summary"].startswith("5 songs: 1 sure, 2 unsure, 2 not found.")
+    assert "Not found: Nothing – Nobody; Bogus – X." in out["summary"]
+
+
+async def test_match_songs_searches_four_at_a_time(rails, monkeypatch):
+    running = most = 0
+
+    async def search(*_, **__):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return Read()
+
+    monkeypatch.setattr(srv.apple_api(), "search_catalog", search)
+    songs = [{"title": f"T{i}", "artist": "A"} for i in range(25)]
+    assert len((await call("match_songs", {"songs": songs}))["matches"]) == 25
+    assert most == 4
+    with pytest.raises(ToolError):
+        await call("match_songs", {"songs": [*songs, songs[0]]})
+
+
+async def test_match_songs_never_calls_a_rate_limit_a_miss(rails):
+    song = {"songs": [{"title": "Dreams", "artist": "Fleetwood Mac"}]}
+    rails.on("GET", SEARCH, 429, {})
+    with pytest.raises(ToolError, match="rate limiting"):
+        await call("match_songs", song)
+    catalog(rails)  # empty answers soon after may still be the throttle
+    out = await call("match_songs", song)
+    assert out["possibly_throttled"] and "may be throttling" in out["summary"]
 
 
 async def test_lookup_isrc_lists_unmatched_and_invalid(rails):

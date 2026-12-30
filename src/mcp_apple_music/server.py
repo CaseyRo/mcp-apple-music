@@ -32,7 +32,7 @@ from .auth import BearerTokenVerifier
 from .config import settings
 from .devtoken import DeveloperToken
 from .library import Library
-from .matching import Matcher
+from .matching import Matcher, norm_title, rank, split_artists
 from .mirror import Engine, coverage, event
 from .mirror_config import ConfigError, Mirror
 from .mirror_config import load as load_mirrors
@@ -68,7 +68,8 @@ Apple Music: search the catalog and the owner's library, and manage playlists.
 - Editing: this server changes only playlists it created or a mirror adopted
   (`editable` in list_playlists). For any other playlist, create a new one with
   create_playlist, which can take the songs in the same call.
-- Two kinds of ID: add_tracks takes catalog IDs (`catalog_id` from search,
+- For a list of titles and artists use match_songs, 25 per call, not one search each.
+- Two kinds of ID: add_tracks takes catalog IDs (`catalog_id` from search, match_songs,
   lookup_isrc or get_playlist); remove_tracks takes positions or track `id`s from
   get_playlist.
 - Copies of a song in a playlist share an ID, and Apple removes the topmost copy.
@@ -546,6 +547,7 @@ NOT_EDITABLE = (
     "editable copy, call "
     "create_playlist with the songs' catalog_id values (from get_playlist)."
 )
+SEARCHES_AT_ONCE = 4
 _ISRC = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$")
 SearchType = Literal["songs", "albums", "artists", "playlists"]
 Batch = Annotated[list[str], Field(max_length=MAX_BATCH)]
@@ -589,6 +591,33 @@ class SearchResult(BaseModel):
     candidates: int = Field(
         description="Results Apple returned before the artist/album filters."
     )
+    possibly_throttled: bool = False
+
+
+class SongQuery(BaseModel):
+    title: Annotated[str, Field(min_length=1)]
+    artist: Annotated[str, Field(min_length=1)]
+
+
+class SongMatch(BaseModel):
+    title: str = Field(description="As asked.")
+    artist: str = Field(description="As asked.")
+    match: Literal["sure", "unsure", "none"] = Field(
+        description="sure: same title, artists and version. unsure: `song` is the best "
+        "guess, often another version (live, remix, part 2)."
+    )
+    song: m.Song | None = None
+    alternatives: list[m.Song] = Field(
+        default=[], description="When unsure: up to two other candidates."
+    )
+    reason: str | None = Field(
+        default=None, description="Set when Apple refused this search."
+    )
+
+
+class MatchResult(BaseModel):
+    summary: str
+    matches: list[SongMatch] = Field(description="One per song asked, in that order.")
     possibly_throttled: bool = False
 
 
@@ -884,6 +913,70 @@ async def search(
     if out.possibly_throttled:
         out.summary += " Apple rate-limited this rail recently, so an empty result may not mean 'none'."
     return out
+
+
+async def _match_song(q: SongQuery) -> tuple[SongMatch, bool]:
+    """The match, and whether an empty answer may have been Apple's throttle."""
+    out = SongMatch(title=q.title, artist=q.artist, match="none")
+    throttled = False
+    # The whole credit line first; where that finds nothing, the first artist alone.
+    for artist in dict.fromkeys((q.artist, split_artists(q.artist)[0])):
+        try:
+            read = await apple_api().search_catalog(
+                f"{norm_title(q.title) or q.title} {artist}"
+            )
+        except (RateLimited, UserTokenMissing, UserTokenRejected):
+            raise
+        except AppleError as e:
+            if not (e.status and 400 <= e.status < 500):
+                raise
+            out.reason = f"Apple refused the search: {e.reason}"  # this song only
+            return out, False
+        sure, ranked = rank(q.title, q.artist, [m.song(r) for r in read.data])
+        if ranked:
+            out.match, out.song = "sure" if sure else "unsure", ranked[0]
+            out.alternatives = [] if sure else ranked[1:3]
+            return out, False
+        throttled = read.possibly_throttled
+    return out, throttled
+
+
+@mcp.tool(
+    tags=_TAGS,
+    annotations=ToolAnnotations(title="Match a list of songs", **_READ),
+)
+async def match_songs(
+    songs: Annotated[list[SongQuery], Field(min_length=1, max_length=MAX_BATCH)],
+) -> MatchResult:
+    """[apple-music] Find the Apple Music song for each title and artist in a list,
+    at most 25 per call. `match` says how sure each one is; check the `unsure` ones
+    (against `alternatives`) before adding them. `song.catalog_id` is what add_tracks
+    takes. With ISRCs, use lookup_isrc instead."""
+    found: list[tuple[SongMatch, bool]] = []
+    with _apple_errors():
+        for i in range(0, len(songs), SEARCHES_AT_ONCE):
+            found += await asyncio.gather(
+                *(_match_song(q) for q in songs[i : i + SEARCHES_AT_ONCE])
+            )
+    matches = [match for match, _ in found]
+    by_kind = {
+        kind: [x for x in matches if x.match == kind]
+        for kind in ("sure", "unsure", "none")
+    }
+    summary = (
+        f"{len(matches)} songs: {len(by_kind['sure'])} sure, "
+        f"{len(by_kind['unsure'])} unsure, {len(by_kind['none'])} not found."
+    )
+    for kind, text in (("unsure", "Unsure"), ("none", "Not found")):
+        if by_kind[kind]:
+            names = "; ".join(f"{x.title} – {x.artist}" for x in by_kind[kind])
+            summary += f" {text}: {names}."
+    throttled = any(t for _, t in found)
+    if throttled:
+        summary += (
+            " Apple rate-limited this rail recently, so some misses may be throttling."
+        )
+    return MatchResult(summary=summary, matches=matches, possibly_throttled=throttled)
 
 
 @mcp.tool(
