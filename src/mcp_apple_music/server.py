@@ -655,6 +655,10 @@ class PlaylistChange(BaseModel):
         "apple_accepted: Apple accepted it; nothing to re-read (create, rename, delete)."
     )
     added: list[TrackChange] = []
+    missing: list[str] = Field(
+        default=[],
+        description="Catalog IDs that were to be added but aren't in the playlist.",
+    )
     removed: list[TrackChange] = []
     track_count_after: int | None = None
     previous_name: str | None = None
@@ -750,16 +754,21 @@ async def _add(
                 + (f" Not ISRCs: {', '.join(invalid)}." if invalid else "")
             )
         result = await library().add_at_end(playlist_id, ids)
-    if result.read_error:
-        raise ToolError(
-            f"Apple accepted the add, but reading the playlist back failed ({result.read_error}). "
-            "The songs probably landed: check with get_playlist before retrying, "
-            "since a retry adds duplicates."
+    if not result.landed:
+        answer = (
+            f"Apple answered the add with an error ({result.write_error})"
+            if result.write_error
+            else "Apple accepted the add"
         )
-    if result.missing:
+        if result.count is None:
+            raise ToolError(
+                f"{answer}, but reading the playlist back failed "
+                f"({result.read_error or 'no answer in time'}). The songs may have landed: "
+                "check with get_playlist before retrying, since a retry adds duplicates."
+            )
         raise ToolError(
-            f"Apple accepted the add, but after several seconds the playlist doesn't show "
-            f"{len(result.missing)} of {len(ids)}: {', '.join(result.missing)}. They may still "
+            f"{answer}, but after several seconds the playlist doesn't show "
+            f"{len(ids)} of {len(ids)}: {', '.join(result.missing)}. They may still "
             "appear: check with get_playlist before retrying, since a retry can duplicate "
             "them. If they never appear, the ID is not a catalog song in this storefront."
         )
@@ -773,14 +782,26 @@ async def _add(
             + (f" non-ISRCs {', '.join(invalid)}" if invalid else "")
             + "."
         )
+    if result.missing:
+        note += (
+            f" Not in the playlist: {', '.join(result.missing)}. They may still appear: "
+            "check with get_playlist before adding only these again."
+        )
+        # Apple may list the library's own copy, under another catalog ID.
+        renamed = len(result.missing) - (len(ids) - len(result.landed))
+        if renamed:
+            note += f" {renamed} of them went in under another ID: compare the titles in `added`."
     return PlaylistChange(
-        summary=f"Added {len(ids)} songs at the end of {playlist_id} via the {API} "
+        summary=f"Added {len(result.landed)} "
+        + (f"of {len(ids)} " if result.missing else "")
+        + f"songs at the end of {playlist_id} via the {API} "
         f"rail; re-read and confirmed.{note}",
         playlist_id=playlist_id,
         rail=API,
         confirmation="read_back",
         added=[_change(position, m.song(t)) for position, t in result.landed],
         track_count_after=result.count,
+        missing=result.missing,
         unmatched_isrcs=unmatched,
         invalid_isrcs=invalid,
     )
@@ -1135,9 +1156,9 @@ async def add_tracks(
     """[apple-music] Append catalog songs at the end of a playlist this server
     created or a mirror adopted: `song_ids` are catalog_id values (never library
     `i.…` IDs), `isrcs` are resolved to their first release (to choose another,
-    call lookup_isrc and pass song_ids). At most 25 per call. Succeeds only when
-    a re-read shows the songs; not idempotent, so after an error check
-    get_playlist before retrying."""
+    call lookup_isrc and pass song_ids). At most 25 per call. `added` is what a
+    re-read shows; `missing` lists the songs that didn't land, if only some did.
+    Not idempotent, so after an error check get_playlist before retrying."""
     _owned(playlist_id)
     return await _add(playlist_id, song_ids or [], isrcs or [])
 

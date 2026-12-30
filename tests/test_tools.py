@@ -525,6 +525,55 @@ async def test_add_not_shown_after_write_says_what_to_do(rails):
         await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["100"]})
 
 
+async def test_add_reports_the_songs_that_landed_and_the_missing_one(rails):
+    """14 Dec 2026: 24 of 25 songs landed, and the call failed."""
+    srv.store().own("p.mine", "created")
+    Playlist(rails, TRACKS).never_listed = {"b"}
+    out = await call(
+        "add_tracks", {"playlist_id": "p.mine", "song_ids": ["a", "b", "c"]}
+    )
+    assert [a["catalog_id"] for a in out["added"]] == ["a", "c"]
+    assert (out["missing"], out["track_count_after"]) == (["b"], 2)
+    assert "Added 2 of 3 songs" in out["summary"]
+    assert "Not in the playlist: b." in out["summary"]
+    assert "another ID" not in out["summary"]
+
+
+async def test_add_says_when_a_missing_id_may_be_in_under_another(rails):
+    srv.store().own("p.mine", "created")
+    playlist = Playlist(rails, TRACKS)
+    playlist.never_listed, playlist.listed_as = {"b"}, {"a": "a-library"}
+    out = await call(
+        "add_tracks", {"playlist_id": "p.mine", "song_ids": ["a", "b", "c"]}
+    )
+    assert [a["catalog_id"] for a in out["added"]] == ["a-library", "c"]
+    assert out["missing"] == ["a", "b"]
+    assert "1 of them went in under another ID" in out["summary"]
+
+
+async def test_add_that_apple_failed_but_landed_is_a_success(rails):
+    srv.store().own("p.mine", "created")
+    Playlist(rails, TRACKS).post_status = 500
+    out = await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["a"]})
+    assert [a["catalog_id"] for a in out["added"]] == ["a"] and out["missing"] == []
+
+
+async def test_add_that_apple_failed_and_did_not_land_says_so(rails):
+    srv.store().own("p.mine", "created")
+    playlist = Playlist(rails, TRACKS)
+    playlist.post_status, playlist.never_listed = 500, {"a"}
+    with pytest.raises(
+        ToolError, match="HTTP 500: Oops.*doesn't show 1 of 1: a.*check with get_play"
+    ):
+        await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["a"]})
+    # and when Apple can't be read either
+    rails.routes[("GET", TRACKS)] = [playlist.page, httpx.Response(504, json={})]
+    with pytest.raises(
+        ToolError, match="HTTP 500: Oops.*reading the playlist back failed.*HTTP 504"
+    ):
+        await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["a"]})
+
+
 async def test_remove_by_position(rails):
     srv.store().own("p.mine", "created")
     rails.on(

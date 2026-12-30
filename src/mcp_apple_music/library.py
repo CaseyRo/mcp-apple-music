@@ -14,6 +14,7 @@ read-back is retried with growing delays before it counts as a failure.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -21,10 +22,18 @@ from dataclasses import dataclass, field
 
 from .apple_api import AppleMusicAPI
 from .apple_web import AppleWebPlayer
-from .rails import AppleError, Read
+from .rails import (
+    AppleError,
+    RateLimited,
+    Read,
+    UserTokenMissing,
+    UserTokenRejected,
+)
 
 NOT_ADDED = "not present after write"
 NOT_REMOVED = "still present after removal"
+# `add_at_end`: with a write that hung for its 30 s, still inside the portal's 60 s.
+READ_BACK_SECONDS = 20
 
 
 @dataclass
@@ -48,6 +57,7 @@ class Appended:
     landed: list[tuple[int, dict]] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)  # catalog IDs not found there
     count: int | None = None  # tracks in the playlist now
+    write_error: AppleError | None = None  # Apple's answer, if it was an error
     read_error: AppleError | None = None  # the playlist could not be read back
 
 
@@ -111,21 +121,37 @@ class Library:
 
     async def add_at_end(self, playlist_id: str, song_ids: list[str]) -> Appended:
         """`add_tracks` without reading the whole playlist: confirmed when exactly
-        these songs follow the track that was last before the add."""
+        these songs follow the track that was last before the add.
+
+        Apple can fail a write that landed, and a read-back can fail once: both are
+        settled by what the playlist shows. Raises when Apple refused the write."""
         count, last = await self._end(playlist_id)
-        await self.api.append_tracks(playlist_id, song_ids)
+        write_error: AppleError | None = None
+        try:
+            await self.api.append_tracks(playlist_id, song_ids)
+        except (RateLimited, UserTokenMissing, UserTokenRejected):
+            raise
+        except AppleError as e:
+            if e.status and e.status < 500:
+                raise
+            write_error = e
         result = Appended(missing=song_ids)
-        for delay in (0.0, *self._delays):
-            if delay:
-                await self._sleep(delay)
-            try:
-                start, tail = await self._after(playlist_id, count, last, song_ids)
-            except AppleError as e:
-                result.read_error = e
-                return result
-            result = _landed(start, tail, song_ids)
-            if not result.missing:
-                break
+        with contextlib.suppress(TimeoutError):  # then what was read by now counts
+            async with asyncio.timeout(READ_BACK_SECONDS):
+                for delay in (0.0, *self._delays):
+                    if delay:
+                        await self._sleep(delay)
+                    try:
+                        end = await self._after(playlist_id, count, last, song_ids)
+                    except AppleError as e:
+                        result.read_error = e
+                        if isinstance(e, RateLimited):  # more reads prolong it
+                            break
+                        continue
+                    result = _landed(*end, song_ids)
+                    if not result.missing:
+                        break
+        result.write_error = write_error
         return result
 
     async def _end(self, playlist_id: str) -> tuple[int, str | None]:
