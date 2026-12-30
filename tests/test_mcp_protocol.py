@@ -15,6 +15,7 @@ import mcp_apple_music.server as srv
 # Grows as tools land; every tool the server ships must be listed here.
 EXPECTED_TOOLS: set[str] = {
     "search",
+    "match_songs",
     "lookup_isrc",
     "list_playlists",
     "get_playlist",
@@ -57,6 +58,7 @@ async def test_write_tools_carry_annotations():
         assert tools[name].destructive_hint is True, name
     for name in (
         "search",
+        "match_songs",
         "lookup_isrc",
         "list_playlists",
         "get_playlist",

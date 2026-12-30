@@ -32,15 +32,17 @@ from .auth import BearerTokenVerifier
 from .config import settings
 from .devtoken import DeveloperToken
 from .library import Library
-from .matching import Matcher
+from .matching import Matcher, norm_title, rank, split_artists
 from .mirror import Engine, coverage, event
 from .mirror_config import ConfigError, Mirror
 from .mirror_config import load as load_mirrors
 from .mirror_config import loads as load_mirrors_inline
 from .rails import (
+    API,
     AppleError,
     RailUnavailable,
     RateLimited,
+    Read,
     UserTokenMissing,
     UserTokenRejected,
 )
@@ -66,7 +68,8 @@ Apple Music: search the catalog and the owner's library, and manage playlists.
 - Editing: this server changes only playlists it created or a mirror adopted
   (`editable` in list_playlists). For any other playlist, create a new one with
   create_playlist, which can take the songs in the same call.
-- Two kinds of ID: add_tracks takes catalog IDs (`catalog_id` from search,
+- For a list of titles and artists use match_songs, 25 per call, not one search each.
+- Two kinds of ID: add_tracks takes catalog IDs (`catalog_id` from search, match_songs,
   lookup_isrc or get_playlist); remove_tracks takes positions or track `id`s from
   get_playlist.
 - Copies of a song in a playlist share an ID, and Apple removes the topmost copy.
@@ -544,6 +547,7 @@ NOT_EDITABLE = (
     "editable copy, call "
     "create_playlist with the songs' catalog_id values (from get_playlist)."
 )
+SEARCHES_AT_ONCE = 4
 _ISRC = re.compile(r"^[A-Z]{2}[A-Z0-9]{3}\d{7}$")
 SearchType = Literal["songs", "albums", "artists", "playlists"]
 Batch = Annotated[list[str], Field(max_length=MAX_BATCH)]
@@ -587,6 +591,33 @@ class SearchResult(BaseModel):
     candidates: int = Field(
         description="Results Apple returned before the artist/album filters."
     )
+    possibly_throttled: bool = False
+
+
+class SongQuery(BaseModel):
+    title: Annotated[str, Field(min_length=1)]
+    artist: Annotated[str, Field(min_length=1)]
+
+
+class SongMatch(BaseModel):
+    title: str = Field(description="As asked.")
+    artist: str = Field(description="As asked.")
+    match: Literal["sure", "unsure", "none"] = Field(
+        description="sure: same title, artists and version. unsure: `song` is the best "
+        "guess, often another version (live, remix, part 2)."
+    )
+    song: m.Song | None = None
+    alternatives: list[m.Song] = Field(
+        default=[], description="When unsure: up to two other candidates."
+    )
+    reason: str | None = Field(
+        default=None, description="Set when Apple refused this search."
+    )
+
+
+class MatchResult(BaseModel):
+    summary: str
+    matches: list[SongMatch] = Field(description="One per song asked, in that order.")
     possibly_throttled: bool = False
 
 
@@ -653,6 +684,10 @@ class PlaylistChange(BaseModel):
         "apple_accepted: Apple accepted it; nothing to re-read (create, rename, delete)."
     )
     added: list[TrackChange] = []
+    missing: list[str] = Field(
+        default=[],
+        description="Catalog IDs that were to be added but aren't in the playlist.",
+    )
     removed: list[TrackChange] = []
     track_count_after: int | None = None
     previous_name: str | None = None
@@ -747,23 +782,25 @@ async def _add(
                 + (f" Unmatched: {', '.join(unmatched)}." if unmatched else "")
                 + (f" Not ISRCs: {', '.join(invalid)}." if invalid else "")
             )
-        result = await library().add_tracks(playlist_id, ids)
-    if result.tracks is None:
-        raise ToolError(
-            f"Apple accepted the add, but reading the playlist back failed ({result.reason}). "
-            "The songs probably landed: check with get_playlist before retrying, "
-            "since a retry adds duplicates."
+        result = await library().add_at_end(playlist_id, ids)
+    if not result.landed:
+        answer = (
+            f"Apple answered the add with an error ({result.write_error})"
+            if result.write_error
+            else "Apple accepted the add"
         )
-    if not result.ok:
+        if result.count is None:
+            raise ToolError(
+                f"{answer}, but reading the playlist back failed "
+                f"({result.read_error or 'no answer in time'}). The songs may have landed: "
+                "check with get_playlist before retrying, since a retry adds duplicates."
+            )
         raise ToolError(
-            f"Apple accepted the add, but after several seconds the playlist doesn't show "
-            f"{len(result.failed)} of {len(ids)}: {', '.join(result.failed)}. They may still "
+            f"{answer}, but after several seconds the playlist doesn't show "
+            f"{len(ids)} of {len(ids)}: {', '.join(result.missing)}. They may still "
             "appear: check with get_playlist before retrying, since a retry can duplicate "
             "them. If they never appear, the ID is not a catalog song in this storefront."
         )
-    # Appends land at the end, in order.
-    tail = result.tracks[-len(ids) :]
-    first_pos = len(result.tracks) - len(ids) + 1
     note = ""
     if unmatched or invalid:
         note = " Skipped" + (
@@ -774,14 +811,26 @@ async def _add(
             + (f" non-ISRCs {', '.join(invalid)}" if invalid else "")
             + "."
         )
+    if result.missing:
+        note += (
+            f" Not in the playlist: {', '.join(result.missing)}. They may still appear: "
+            "check with get_playlist before adding only these again."
+        )
+        # Apple may list the library's own copy, under another catalog ID.
+        renamed = len(result.missing) - (len(ids) - len(result.landed))
+        if renamed:
+            note += f" {renamed} of them went in under another ID: compare the titles in `added`."
     return PlaylistChange(
-        summary=f"Added {len(ids)} songs at the end of {playlist_id} via the {result.rail} "
+        summary=f"Added {len(result.landed)} "
+        + (f"of {len(ids)} " if result.missing else "")
+        + f"songs at the end of {playlist_id} via the {API} "
         f"rail; re-read and confirmed.{note}",
         playlist_id=playlist_id,
-        rail=result.rail,
+        rail=API,
         confirmation="read_back",
-        added=[_change(first_pos + i, m.song(t)) for i, t in enumerate(tail)],
-        track_count_after=len(result.tracks),
+        added=[_change(position, m.song(t)) for position, t in result.landed],
+        track_count_after=result.count,
+        missing=result.missing,
         unmatched_isrcs=unmatched,
         invalid_isrcs=invalid,
     )
@@ -866,6 +915,70 @@ async def search(
     return out
 
 
+async def _match_song(q: SongQuery) -> tuple[SongMatch, bool]:
+    """The match, and whether an empty answer may have been Apple's throttle."""
+    out = SongMatch(title=q.title, artist=q.artist, match="none")
+    throttled = False
+    # The whole credit line first; where that finds nothing, the first artist alone.
+    for artist in dict.fromkeys((q.artist, split_artists(q.artist)[0])):
+        try:
+            read = await apple_api().search_catalog(
+                f"{norm_title(q.title) or q.title} {artist}"
+            )
+        except (RateLimited, UserTokenMissing, UserTokenRejected):
+            raise
+        except AppleError as e:
+            if not (e.status and 400 <= e.status < 500):
+                raise
+            out.reason = f"Apple refused the search: {e.reason}"  # this song only
+            return out, False
+        sure, ranked = rank(q.title, q.artist, [m.song(r) for r in read.data])
+        if ranked:
+            out.match, out.song = "sure" if sure else "unsure", ranked[0]
+            out.alternatives = [] if sure else ranked[1:3]
+            return out, False
+        throttled = read.possibly_throttled
+    return out, throttled
+
+
+@mcp.tool(
+    tags=_TAGS,
+    annotations=ToolAnnotations(title="Match a list of songs", **_READ),
+)
+async def match_songs(
+    songs: Annotated[list[SongQuery], Field(min_length=1, max_length=MAX_BATCH)],
+) -> MatchResult:
+    """[apple-music] Find the Apple Music song for each title and artist in a list,
+    at most 25 per call. `match` says how sure each one is; check the `unsure` ones
+    (against `alternatives`) before adding them. `song.catalog_id` is what add_tracks
+    takes. With ISRCs, use lookup_isrc instead."""
+    found: list[tuple[SongMatch, bool]] = []
+    with _apple_errors():
+        for i in range(0, len(songs), SEARCHES_AT_ONCE):
+            found += await asyncio.gather(
+                *(_match_song(q) for q in songs[i : i + SEARCHES_AT_ONCE])
+            )
+    matches = [match for match, _ in found]
+    by_kind = {
+        kind: [x for x in matches if x.match == kind]
+        for kind in ("sure", "unsure", "none")
+    }
+    summary = (
+        f"{len(matches)} songs: {len(by_kind['sure'])} sure, "
+        f"{len(by_kind['unsure'])} unsure, {len(by_kind['none'])} not found."
+    )
+    for kind, text in (("unsure", "Unsure"), ("none", "Not found")):
+        if by_kind[kind]:
+            names = "; ".join(f"{x.title} – {x.artist}" for x in by_kind[kind])
+            summary += f" {text}: {names}."
+    throttled = any(t for _, t in found)
+    if throttled:
+        summary += (
+            " Apple rate-limited this rail recently, so some misses may be throttling."
+        )
+    return MatchResult(summary=summary, matches=matches, possibly_throttled=throttled)
+
+
 @mcp.tool(
     tags=_TAGS, annotations=ToolAnnotations(title="Look up songs by ISRC", **_READ)
 )
@@ -938,27 +1051,31 @@ async def get_playlist(
     with _apple_errors():
         api = apple_api()
         resource = await api.library_playlist(playlist_id)
-        everything = (await api.playlist_tracks(playlist_id)).data
+        read = await api.playlist_tracks(playlist_id, offset, limit)
+        if read.total is None:  # Apple didn't say, or ``offset`` is past the end
+            everything = (await api.playlist_tracks(playlist_id)).data
+            read = Read(everything[offset : offset + limit], total=len(everything))
     info = _playlist_info(resource)
-    info.track_count = len(everything)
-    page = everything[offset : offset + limit]
+    info.track_count = read.total
     tracks = [
         PlaylistTrack(position=offset + i + 1, **m.song(t).model_dump())
-        for i, t in enumerate(page)
+        for i, t in enumerate(read.data)
     ]
-    minutes = sum(m.song(t).duration_seconds or 0 for t in everything) // 60
+    minutes = sum(t.duration_seconds or 0 for t in tracks) // 60
+    length = f"{minutes // 60} h {minutes % 60} min"
     shown = (
-        f"positions {offset + 1}-{offset + len(tracks)} of "
-        if len(tracks) < len(everything)
-        else ""
+        f"positions {offset + 1}-{offset + len(tracks)} of {read.total} tracks; these run {length}"
+        if len(tracks) < read.total
+        else f"{read.total} tracks, {length}"
     )
     return PlaylistTracks(
-        summary=f"'{info.name}': {shown}{len(everything)} tracks, {minutes // 60} h {minutes % 60} min."
+        summary=f"'{info.name}': {shown}."
         + ("" if info.editable else " Not editable by this server."),
         playlist=info,
         tracks=tracks,
-        total=len(everything),
-        truncated=offset + len(tracks) < len(everything),
+        total=read.total,
+        # A short page is the end, whatever total Apple gives.
+        truncated=len(tracks) == limit and offset + limit < read.total,
     )
 
 
@@ -1132,9 +1249,9 @@ async def add_tracks(
     """[apple-music] Append catalog songs at the end of a playlist this server
     created or a mirror adopted: `song_ids` are catalog_id values (never library
     `i.…` IDs), `isrcs` are resolved to their first release (to choose another,
-    call lookup_isrc and pass song_ids). At most 25 per call. Succeeds only when
-    a re-read shows the songs; not idempotent, so after an error check
-    get_playlist before retrying."""
+    call lookup_isrc and pass song_ids). At most 25 per call. `added` is what a
+    re-read shows; `missing` lists the songs that didn't land, if only some did.
+    Not idempotent, so after an error check get_playlist before retrying."""
     _owned(playlist_id)
     return await _add(playlist_id, song_ids or [], isrcs or [])
 
@@ -1430,14 +1547,24 @@ async def mirror_status(name: str | None = None) -> MirrorStatus:
     ),
 )
 async def sync_mirror(name: str | None = None) -> SyncReport:
-    """[apple-music] Poll and sync one mirror, or all when `name` is omitted, and
-    report the tracks added, removed and failed. Needs the loop on."""
+    """[apple-music] Poll and sync one mirror now and report the tracks added,
+    removed and failed. Without `name`, wake the loop for all of them and return at
+    once: see mirror_status for how they went. Needs the loop on."""
     if not settings.mirrors_enabled:
         raise ToolError(
             "Mirrors are off (MIRRORS_ENABLED=false), so nothing is written. "
             "Set MIRRORS_ENABLED=true and restart to run them."
         )
     loop = scheduler()
+    if not name and loop._running:
+        for m in loop.mirrors:
+            loop.wake(m.name)
+        return SyncReport(
+            summary=f"Woke the loop for {len(loop.mirrors)} mirrors; each syncs within "
+            "seconds, a failing one at its next_attempt. mirror_status shows last_sync "
+            "and errors. To poll and sync one at once, give its name.",
+            results=[],
+        )
     results = []
     with _apple_errors():
         for m in _selected(name):
@@ -1502,6 +1629,10 @@ async def mirror_audit(
     exactly what the window expects (`in_step`). Omit `name` for all mirrors."""
     st = store()
     since = datetime.now(timezone.utc).timestamp() - hours * 3600
+    sizes: dict[str, int | None] = {}  # one request for all playlists
+    with contextlib.suppress(AppleError, ToolError):
+        for r in (await apple_web().library_playlists()).data:
+            sizes[r["id"]] = r.get("attributes", {}).get("trackCount")
     out = []
     for mirror in _selected(name):
         row = st.mirror(mirror.name)
@@ -1513,7 +1644,9 @@ async def mirror_audit(
             if e["placed"] and e["apple_song_id"] and not e["unavailable_reason"]
         )
         listed = None
-        if row and row["playlist_id"]:
+        if row and sizes.get(row["playlist_id"]) == expected:
+            listed = expected
+        elif row and row["playlist_id"]:  # no count, or it's off: count the tracks
             with contextlib.suppress(AppleError, ToolError):
                 listed = len(
                     (await apple_api().playlist_tracks(row["playlist_id"])).data

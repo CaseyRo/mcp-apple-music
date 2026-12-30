@@ -29,15 +29,17 @@ Two rules shape every tool:
 - **Editing:** the server only changes playlists it created (or that a mirror adopted).
   `list_playlists` shows which ones are `editable`; for any other playlist, create a new one.
 - **Two kinds of ID:** `add_tracks` takes catalog IDs (`catalog_id` from `search`,
-  `lookup_isrc` or `get_playlist`); `remove_tracks` takes positions or track `id`s from
+  `match_songs`, `lookup_isrc` or `get_playlist`); `remove_tracks` takes positions or track `id`s from
   `get_playlist`. Copies of a song in a playlist share one ID, and Apple removes the topmost.
 
-Adds and removals succeed only once a re-read of the playlist shows them. They are not
-idempotent: after an error, read the playlist before retrying.
+Adds and removals succeed only once a re-read of the playlist shows them. An add that landed
+in part, or that Apple answered with a server error, reports what the playlist shows. They are
+not idempotent: after an error, read the playlist before retrying.
 
 | Tool | Example call | What comes back |
 |---|---|---|
 | `search` | `{"query": "Dopamine", "artist": "EYLR"}` | Songs where any credited artist matches, featured ones included: "Dopamine (feat. EYLR)". |
+| `match_songs` | `{"songs": [{"title": "Dreams", "artist": "Fleetwood Mac"}]}` | The Apple Music song for each title and artist, `sure`, `unsure` (with up to two alternatives) or `none`. At most 25 per call. |
 | `lookup_isrc` | `{"isrcs": ["usqx91300108", "USWB1-0400052", "GBAYE0000001", "abc"]}` | The matched songs in input order, `unmatched` ISRCs, and `invalid` inputs. |
 | `list_playlists` | `{"name_contains": "road"}` | Library playlists with track counts and `editable`. |
 | `get_playlist` | `{"playlist_id": "p.mine", "offset": 2, "limit": 2}` | Tracks with their `position`, plus `total` and `truncated`. |
@@ -45,12 +47,12 @@ idempotent: after an error, read the playlist before retrying.
 | `set_playlist_description` | `{"playlist_id": "p.new", "description": "24/7 Rock.\n• Skip the first 3-4 tracks."}` | The new and `previous_description`, re-read and confirmed. Line breaks and bullets are kept. |
 | `rename_playlist` | `{"playlist_id": "p.new", "name": "ROCK"}` | The new name and `previous_name`. |
 | `delete_playlist` | `{"playlist_id": "p.mine", "confirm": true}` | The deleted playlist's name. Without `confirm` it asks you to check with the user. |
-| `add_tracks` | `{"playlist_id": "p.mine", "song_ids": ["100"], "isrcs": ["USQX91300108", "usqx91300108", "GBAYE0000001", "abc"]}` | Where each song landed; unmatched and invalid ISRCs listed. At most 25 per call. |
+| `add_tracks` | `{"playlist_id": "p.mine", "song_ids": ["100"], "isrcs": ["USQX91300108", "usqx91300108", "GBAYE0000001", "abc"]}` | Where each song landed, and any `missing` ones; unmatched and invalid ISRCs listed. At most 25 per call. |
 | `remove_tracks` | `{"playlist_id": "p.mine", "positions": [2]}` | What was removed from which position. A lower copy of a repeated song is refused. |
 | `sign_in_link` | `{}` | A single-use, 15-minute link to the Apple Music sign-in page, for a person to open. |
 | `mirror_status` | `{"name": "rock"}` | Window size, last sync and error, next attempt when failing, source coverage, tracks Apple lacks, ambiguous matches, recent repairs. |
 | `mirror_audit` | `{"name": "rock", "hours": 72}` | Per-day counts of tracks added, removed and skipped, repairs and errors, the latest changes, and `in_step`. |
-| `sync_mirror` | `{"name": "rock"}` | Polls and syncs now; the tracks added, removed and failed. Needs `MIRRORS_ENABLED=true`. |
+| `sync_mirror` | `{"name": "rock"}` | Polls and syncs that mirror now; the tracks added, removed and failed. Without `name` it wakes the loop for all mirrors and returns at once. Needs `MIRRORS_ENABLED=true`. |
 
 ## Mirrors
 

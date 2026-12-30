@@ -45,7 +45,9 @@ call, so a break stays contained: removals pause, everything else keeps working.
 ## Writes are checked by their effect
 
 Apple answers `204` and sometimes does something slightly different. So every add and
-removal re-reads the playlist ([library.py](../src/mcp_apple_music/library.py)):
+removal re-reads the playlist ([library.py](../src/mcp_apple_music/library.py)). A mirror
+compares the whole playlist; the `add_tracks` tool reads only its end, from the track that
+was last before the add, so it takes as long on 2,000 tracks as on 20:
 
 - An add is confirmed when the playlist grew by exactly the requested songs at the end,
   with everything before them unchanged. The IDs Apple lists there are the ones the mirror

@@ -60,6 +60,7 @@ class Read:
 
     data: list[dict] = field(default_factory=list)
     possibly_throttled: bool = False
+    total: int | None = None  # a listing's full length; None if this read can't tell
 
 
 @dataclass
@@ -182,18 +183,27 @@ class RailClient:
             self._rejected_since = None
         return resp
 
-    async def _pages(self, path: str, **params) -> list[dict]:
-        """Follow Apple's ``next`` links. A 404 on a library listing means "empty"."""
+    async def _pages(self, path: str, want: int | None = None, **params) -> Read:
+        """Follow Apple's ``next`` links, until ``want`` resources are in if given.
+        A 404 on a library listing means "empty"."""
         out: list[dict] = []
+        total: int | None = None
+        offset = params.get("offset", 0)
         next_path: str | None = path
-        while next_path:
+        while next_path and (want is None or len(out) < want):
             resp = await self._request(
                 "GET", next_path, user=True, ok_404=True, params=params
             )
             if resp is None:
+                next_path = None
                 break
             body = resp.json()
             out.extend(body.get("data", []))
+            total = (body.get("meta") or {}).get("total", total)
             # `next` carries its own query; httpx would drop it for params={}.
             next_path, params = body.get("next"), None
-        return out
+        if total is None and not next_path and (out or not offset):
+            total = offset + len(out)  # read to the end, so the length is known
+        read = self.throttle.label(out[:want])
+        read.total = total
+        return read

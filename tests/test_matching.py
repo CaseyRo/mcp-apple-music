@@ -9,7 +9,15 @@ import pytest
 
 from mcp_apple_music.apple_api import AppleMusicAPI
 from mcp_apple_music.devtoken import DeveloperToken
-from mcp_apple_music.matching import ARTIST_MISMATCH, NO_MATCH, Matcher, norm_title
+from mcp_apple_music.matching import (
+    ARTIST_MISMATCH,
+    NO_MATCH,
+    Matcher,
+    norm_title,
+    rank,
+    split_artists,
+)
+from mcp_apple_music.models import song
 from mcp_apple_music.store import Store
 
 from .fakes import Apple, Clock
@@ -143,3 +151,104 @@ async def test_apple_refusing_one_query_marks_it_unavailable(matcher, apple):
     apple.on("GET", SEARCH, 400, {"errors": [{"detail": "Invalid term"}]})
     m = await matcher(entry())
     assert m.apple_song_id is None and "Invalid term" in m.reason
+
+
+# -- match_songs: a guess, and how sure it is --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "names"),
+    [
+        ("Florence and the Machine", ["Florence", "Machine"]),
+        ("Queen & David Bowie", ["Queen", "David Bowie"]),
+        ("Mark Ronson ft. Bruno Mars", ["Mark Ronson", "Bruno Mars"]),
+        ("Earth, Wind & Fire", ["Earth", "Wind", "Fire"]),
+        ("Anderson", ["Anderson"]),
+        ("The The", ["The"]),
+        ("&", ["&"]),
+    ],
+)
+def test_split_artists(line, names):
+    assert split_artists(line) == names
+
+
+@pytest.mark.parametrize(
+    ("title", "artist", "found", "by", "sure"),
+    [
+        ("Dreams", "Fleetwood Mac", "Dreams (2004 Remaster)", "Fleetwood Mac", True),
+        ("Dreams", "Fleetwood Mac", "Dreams - Remastered 2011", "Fleetwood Mac", True),
+        ("Rock & Roll", "Led Zeppelin", "Rock and Roll", "Led Zeppelin", True),
+        (
+            "Under Pressure",
+            "Queen and David Bowie",
+            "Under Pressure",
+            "Queen, David Bowie",
+            True,
+        ),
+        (
+            "Uptown Funk",
+            "Mark Ronson ft. Bruno Mars",
+            "Uptown Funk (feat. Bruno Mars)",
+            "Mark Ronson",
+            True,
+        ),
+        (
+            "Live and Let Die",
+            "Wings",
+            "Live and Let Die",
+            "Paul McCartney & Wings",
+            True,
+        ),
+        # another version, part or credit: offered, never called sure
+        ("Dreams", "Fleetwood Mac", "Dreams (Live)", "Fleetwood Mac", False),
+        ("Blue Monday", "New Order", "Blue Monday - Hardfloor Mix", "New Order", False),
+        (
+            "Another Brick in the Wall (Part 2)",
+            "Pink Floyd",
+            "Another Brick in the Wall (Part 1)",
+            "Pink Floyd",
+            False,
+        ),
+        (
+            "The Sound of Silence",
+            "Simon & Garfunkel",
+            "The Sound of Silence",
+            "Paul Simon",
+            False,
+        ),
+        (
+            "Everybody's Talking",
+            "Nilsson",
+            "Everybody's Talkin'",
+            "Harry Nilsson",
+            False,
+        ),
+        ("Dreams", "Fleetwood Mac", "Dreams", "Fleetwood Mac Tribute Band", False),
+        ("Crazy", "Seal", "Crazy", "Seal Team", False),
+        # not a candidate at all
+        ("Dreams", "Fleetwood Mac", "Dreams", "The Cranberries", None),
+        ("Dreams", "Fleetwood Mac", "Sara", "Fleetwood Mac", None),
+    ],
+)
+def test_rank_says_how_sure_it_is(title, artist, found, by, sure):
+    is_sure, ranked = rank(title, artist, [song(apple_song("1", found, by))])
+    assert (is_sure if ranked else None) is sure
+
+
+def test_rank_puts_the_asked_version_first_and_keeps_apples_order():
+    songs = [
+        song(apple_song(str(i), name, "Eagles"))
+        for i, name in enumerate(
+            [
+                "Hotel California (Live)",
+                "Hotel California",
+                "Hotel California (2013 Remaster)",
+            ]
+        )
+    ]
+    assert [s.id for s in rank("Hotel California", "Eagles", songs)[1]] == [
+        "1",
+        "2",
+        "0",
+    ]
+    assert rank("Hotel California (Live)", "Eagles", songs)[1][0].id == "0"

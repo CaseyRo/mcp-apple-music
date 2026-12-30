@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 
+import asyncio
 import json
 import time
 
@@ -16,9 +17,10 @@ from mcp_apple_music.apple_api import AppleMusicAPI
 from mcp_apple_music.apple_web import AppleWebPlayer
 from mcp_apple_music.config import settings
 from mcp_apple_music.library import Library
+from mcp_apple_music.rails import Read
 from mcp_apple_music.store import APPLE_USER_TOKEN
 
-from .fakes import Apple, serve_web_player, web_token
+from .fakes import Apple, Playlist, playlist_track, serve_web_player, web_token
 
 SEARCH = "/v1/catalog/nl/search"
 LISTS = "/v1/me/library/playlists"
@@ -213,6 +215,90 @@ async def test_search_needs_something_to_look_for(rails):
         await call("search", {})
 
 
+def catalog(rails, *songs: dict, refuse: str = "\0") -> None:
+    """A search that finds songs having every word asked for, as Apple's does."""
+
+    def search(request: httpx.Request) -> httpx.Response:
+        words = request.url.params["term"].casefold().split()
+        if refuse in words:
+            return httpx.Response(400, json={"errors": [{"detail": "Invalid term"}]})
+        hits = [
+            s
+            for s in songs
+            if all(
+                w in " ".join(map(str, s["attributes"].values())).casefold()
+                for w in words
+            )
+        ]
+        return httpx.Response(200, json={"results": {"songs": {"data": hits}}})
+
+    rails.routes[("GET", SEARCH)] = [search]
+
+
+async def test_match_songs(rails):
+    catalog(
+        rails,
+        cat_song("1", "Dreams (Live)", "Fleetwood Mac"),
+        cat_song("2", "Dreams", "Fleetwood Mac"),
+        *(cat_song(f"3{i}", f"War (Live {i})", "Bruce Springsteen") for i in range(4)),
+        cat_song("4", "Under Pressure", "Queen"),
+        refuse="bogus",
+    )
+    asked = [
+        ("Dreams", "Fleetwood Mac"),
+        ("War", "Bruce Springsteen"),
+        ("Under Pressure", "Queen & Someone Else"),
+        ("Nothing", "Nobody"),
+        ("Bogus", "X"),
+    ]
+    out = await call(
+        "match_songs", {"songs": [{"title": t, "artist": a} for t, a in asked]}
+    )
+    assert [(x["title"], x["artist"]) for x in out["matches"]] == asked
+    assert [
+        (x["match"], x["song"] and x["song"]["catalog_id"], len(x["alternatives"]))
+        for x in out["matches"]
+    ] == [
+        ("sure", "2", 0),
+        ("unsure", "30", 2),
+        ("unsure", "4", 0),  # found by the first artist, on the second search
+        ("none", None, 0),
+        ("none", None, 0),
+    ]
+    assert out["matches"][4]["reason"] == "Apple refused the search: Invalid term"
+    assert out["summary"].startswith("5 songs: 1 sure, 2 unsure, 2 not found.")
+    assert "Not found: Nothing – Nobody; Bogus – X." in out["summary"]
+
+
+async def test_match_songs_searches_four_at_a_time(rails, monkeypatch):
+    running = most = 0
+
+    async def search(*_, **__):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return Read()
+
+    monkeypatch.setattr(srv.apple_api(), "search_catalog", search)
+    songs = [{"title": f"T{i}", "artist": "A"} for i in range(25)]
+    assert len((await call("match_songs", {"songs": songs}))["matches"]) == 25
+    assert most == 4
+    with pytest.raises(ToolError):
+        await call("match_songs", {"songs": [*songs, songs[0]]})
+
+
+async def test_match_songs_never_calls_a_rate_limit_a_miss(rails):
+    song = {"songs": [{"title": "Dreams", "artist": "Fleetwood Mac"}]}
+    rails.on("GET", SEARCH, 429, {})
+    with pytest.raises(ToolError, match="rate limiting"):
+        await call("match_songs", song)
+    catalog(rails)  # empty answers soon after may still be the throttle
+    out = await call("match_songs", song)
+    assert out["possibly_throttled"] and "may be throttling" in out["summary"]
+
+
 async def test_lookup_isrc_lists_unmatched_and_invalid(rails):
     rails.on(
         "GET",
@@ -284,12 +370,7 @@ async def test_list_playlists_without_web_rail(rails):
 
 async def test_get_playlist_positions_and_paging(rails):
     rails.on("GET", MINE, 200, {"data": [playlist("p.mine", "Mine")]})
-    rails.on(
-        "GET",
-        TRACKS,
-        200,
-        {"data": [lib_song(f"i.{n}", str(n), f"T{n}") for n in range(1, 6)]},
-    )
+    Playlist(rails, TRACKS, [playlist_track(str(n)) for n in range(1, 6)])
     out = await call("get_playlist", {"playlist_id": "p.mine", "offset": 2, "limit": 2})
     assert [(t["position"], t["title"]) for t in out["tracks"]] == [
         (3, "T3"),
@@ -300,8 +381,44 @@ async def test_get_playlist_positions_and_paging(rails):
         True,
         5,
     )
-    assert "positions 3-4 of 5 tracks" in out["summary"]
+    assert "positions 3-4 of 5 tracks; these run 0 h 2 min." in out["summary"]
     assert "Not editable by this server" in out["summary"]
+    assert len(rails.sent(TRACKS)) == 1
+    whole = await call("get_playlist", {"playlist_id": "p.mine"})
+    assert "'Mine': 5 tracks, 0 h 5 min." in whole["summary"]
+
+
+@pytest.mark.parametrize(
+    ("args", "queries", "first", "n", "truncated"),
+    [
+        ({"limit": 15}, ["limit=15"], 1, 15, True),
+        ({"offset": 200}, ["limit=100&offset=200"], 201, 50, False),
+        ({"limit": 150}, ["limit=100", "offset=100"], 1, 150, True),
+    ],
+)
+async def test_get_playlist_fetches_only_the_pages_asked_for(
+    rails, args, queries, first, n, truncated
+):
+    rails.on("GET", MINE, 200, {"data": [playlist("p.mine", "Mine")]})
+    Playlist(rails, TRACKS, [playlist_track(str(i)) for i in range(250)])
+    out = await call("get_playlist", {"playlist_id": "p.mine", **args})
+    assert [str(r.url.query, "ascii") for r in rails.sent(TRACKS)] == queries
+    assert (out["tracks"][0]["position"], len(out["tracks"])) == (first, n)
+    assert (out["total"], out["truncated"]) == (250, truncated)
+
+
+async def test_get_playlist_without_a_total_or_past_the_end(rails):
+    rails.on("GET", MINE, 200, {"data": [playlist("p.mine", "Mine")]})
+    tracks = [playlist_track(str(i)) for i in range(250)]
+    Playlist(rails, TRACKS, tracks, total=False)
+    out = await call("get_playlist", {"playlist_id": "p.mine", "limit": 15})
+    assert (len(out["tracks"]), out["total"], out["truncated"]) == (15, 250, True)
+    out = await call("get_playlist", {"playlist_id": "p.mine", "offset": 300})
+    assert (out["tracks"], out["total"], out["truncated"]) == ([], 250, False)
+    # More counted than listed must not send the caller round for more for ever.
+    Playlist(rails, TRACKS, tracks, total=260)
+    out = await call("get_playlist", {"playlist_id": "p.mine", "offset": 200})
+    assert (len(out["tracks"]), out["truncated"]) == (50, False)
 
 
 # -- editing ------------------------------------------------------------------
@@ -441,6 +558,19 @@ async def test_add_by_ids_and_isrcs(rails):
     ]  # the ISRC given twice is added once
 
 
+async def test_add_to_a_long_playlist_reads_only_its_end(rails):
+    """1,900 tracks took 38 pages and 38 s; now three small reads, as for any length."""
+    srv.store().own("p.mine", "created")
+    Playlist(rails, TRACKS, [playlist_track(str(i)) for i in range(1900)])
+    out = await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["a", "b"]})
+    assert [(a["position"], a["catalog_id"]) for a in out["added"]] == [
+        (1901, "a"),
+        (1902, "b"),
+    ]
+    assert out["track_count_after"] == 1902
+    assert [r.method for r in rails.sent(TRACKS)] == ["GET", "GET", "POST", "GET"]
+
+
 async def test_add_keeps_explicit_repeats(rails):
     srv.store().own("p.mine", "created")
     rails.on("GET", TRACKS, 404, {"errors": []})
@@ -479,6 +609,55 @@ async def test_add_not_shown_after_write_says_what_to_do(rails):
         match="doesn't show 1 of 1: 100.*check with get_playlist before retrying",
     ):
         await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["100"]})
+
+
+async def test_add_reports_the_songs_that_landed_and_the_missing_one(rails):
+    """14 Dec 2026: 24 of 25 songs landed, and the call failed."""
+    srv.store().own("p.mine", "created")
+    Playlist(rails, TRACKS).never_listed = {"b"}
+    out = await call(
+        "add_tracks", {"playlist_id": "p.mine", "song_ids": ["a", "b", "c"]}
+    )
+    assert [a["catalog_id"] for a in out["added"]] == ["a", "c"]
+    assert (out["missing"], out["track_count_after"]) == (["b"], 2)
+    assert "Added 2 of 3 songs" in out["summary"]
+    assert "Not in the playlist: b." in out["summary"]
+    assert "another ID" not in out["summary"]
+
+
+async def test_add_says_when_a_missing_id_may_be_in_under_another(rails):
+    srv.store().own("p.mine", "created")
+    playlist = Playlist(rails, TRACKS)
+    playlist.never_listed, playlist.listed_as = {"b"}, {"a": "a-library"}
+    out = await call(
+        "add_tracks", {"playlist_id": "p.mine", "song_ids": ["a", "b", "c"]}
+    )
+    assert [a["catalog_id"] for a in out["added"]] == ["a-library", "c"]
+    assert out["missing"] == ["a", "b"]
+    assert "1 of them went in under another ID" in out["summary"]
+
+
+async def test_add_that_apple_failed_but_landed_is_a_success(rails):
+    srv.store().own("p.mine", "created")
+    Playlist(rails, TRACKS).post_status = 500
+    out = await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["a"]})
+    assert [a["catalog_id"] for a in out["added"]] == ["a"] and out["missing"] == []
+
+
+async def test_add_that_apple_failed_and_did_not_land_says_so(rails):
+    srv.store().own("p.mine", "created")
+    playlist = Playlist(rails, TRACKS)
+    playlist.post_status, playlist.never_listed = 500, {"a"}
+    with pytest.raises(
+        ToolError, match="HTTP 500: Oops.*doesn't show 1 of 1: a.*check with get_play"
+    ):
+        await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["a"]})
+    # and when Apple can't be read either
+    rails.routes[("GET", TRACKS)] = [playlist.page, httpx.Response(504, json={})]
+    with pytest.raises(
+        ToolError, match="HTTP 500: Oops.*reading the playlist back failed.*HTTP 504"
+    ):
+        await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["a"]})
 
 
 async def test_remove_by_position(rails):
