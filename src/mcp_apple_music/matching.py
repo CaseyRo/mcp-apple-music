@@ -45,6 +45,10 @@ def split_artists(line: str) -> list[str]:
     return [n for n in names if n] or [line]
 
 
+def _names(*lines: str) -> set[str]:
+    return {_fold(n) for line in lines for n in split_artists(line)}
+
+
 def _plain(title: str) -> str:
     return norm_title(title.replace("&", " and ")) or _fold(title)
 
@@ -68,7 +72,8 @@ def rank(title: str, artist: str, songs: list[mo.Song]) -> tuple[bool, list[mo.S
             continue
         doubts = (
             wanted != found,
-            not all(artists_overlap([n], s) for n in names),
+            # whole names: "Queen" is not "Queen Latifah", nor a tribute band
+            not _names(artist) <= _names(s.artist, *s.featured),
             _version(title) != _version(s.title),
         )
         ranked.append((doubts, s))

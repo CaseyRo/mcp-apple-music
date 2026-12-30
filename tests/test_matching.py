@@ -223,6 +223,8 @@ def test_split_artists(line, names):
             "Harry Nilsson",
             False,
         ),
+        ("Dreams", "Fleetwood Mac", "Dreams", "Fleetwood Mac Tribute Band", False),
+        ("Crazy", "Seal", "Crazy", "Seal Team", False),
         # not a candidate at all
         ("Dreams", "Fleetwood Mac", "Dreams", "The Cranberries", None),
         ("Dreams", "Fleetwood Mac", "Sara", "Fleetwood Mac", None),
