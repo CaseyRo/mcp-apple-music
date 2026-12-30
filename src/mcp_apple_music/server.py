@@ -1547,14 +1547,24 @@ async def mirror_status(name: str | None = None) -> MirrorStatus:
     ),
 )
 async def sync_mirror(name: str | None = None) -> SyncReport:
-    """[apple-music] Poll and sync one mirror, or all when `name` is omitted, and
-    report the tracks added, removed and failed. Needs the loop on."""
+    """[apple-music] Poll and sync one mirror now and report the tracks added,
+    removed and failed. Without `name`, wake the loop for all of them and return at
+    once: see mirror_status for how they went. Needs the loop on."""
     if not settings.mirrors_enabled:
         raise ToolError(
             "Mirrors are off (MIRRORS_ENABLED=false), so nothing is written. "
             "Set MIRRORS_ENABLED=true and restart to run them."
         )
     loop = scheduler()
+    if not name and loop._running:
+        for m in loop.mirrors:
+            loop.wake(m.name)
+        return SyncReport(
+            summary=f"Woke the loop for {len(loop.mirrors)} mirrors; each syncs within "
+            "seconds, a failing one at its next_attempt. mirror_status shows last_sync "
+            "and errors. To poll and sync one at once, give its name.",
+            results=[],
+        )
     results = []
     with _apple_errors():
         for m in _selected(name):
@@ -1619,6 +1629,10 @@ async def mirror_audit(
     exactly what the window expects (`in_step`). Omit `name` for all mirrors."""
     st = store()
     since = datetime.now(timezone.utc).timestamp() - hours * 3600
+    sizes: dict[str, int | None] = {}  # one request for all playlists
+    with contextlib.suppress(AppleError, ToolError):
+        for r in (await apple_web().library_playlists()).data:
+            sizes[r["id"]] = r.get("attributes", {}).get("trackCount")
     out = []
     for mirror in _selected(name):
         row = st.mirror(mirror.name)
@@ -1630,7 +1644,9 @@ async def mirror_audit(
             if e["placed"] and e["apple_song_id"] and not e["unavailable_reason"]
         )
         listed = None
-        if row and row["playlist_id"]:
+        if row and sizes.get(row["playlist_id"]) == expected:
+            listed = expected
+        elif row and row["playlist_id"]:  # no count, or it's off: count the tracks
             with contextlib.suppress(AppleError, ToolError):
                 listed = len(
                     (await apple_api().playlist_tracks(row["playlist_id"])).data

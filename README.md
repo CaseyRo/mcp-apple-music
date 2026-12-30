@@ -52,7 +52,7 @@ not idempotent: after an error, read the playlist before retrying.
 | `sign_in_link` | `{}` | A single-use, 15-minute link to the Apple Music sign-in page, for a person to open. |
 | `mirror_status` | `{"name": "rock"}` | Window size, last sync and error, next attempt when failing, source coverage, tracks Apple lacks, ambiguous matches, recent repairs. |
 | `mirror_audit` | `{"name": "rock", "hours": 72}` | Per-day counts of tracks added, removed and skipped, repairs and errors, the latest changes, and `in_step`. |
-| `sync_mirror` | `{"name": "rock"}` | Polls and syncs now; the tracks added, removed and failed. Needs `MIRRORS_ENABLED=true`. |
+| `sync_mirror` | `{"name": "rock"}` | Polls and syncs that mirror now; the tracks added, removed and failed. Without `name` it wakes the loop for all mirrors and returns at once. Needs `MIRRORS_ENABLED=true`. |
 
 ## Mirrors
 

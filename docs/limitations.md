@@ -36,8 +36,8 @@ those limits. Most of them come from Apple Music itself.
 
 - **A mirror that keeps failing is tried less often.** A failed sync is retried after 1
   minute, then 2, 4, 8, up to every hour, so a playlist can lag up to an hour behind after
-  Apple recovers. `mirror_status` shows the next attempt; `sync_mirror` tries at once, and a
-  success resets the wait. A missing sign-in is checked every five minutes.
+  Apple recovers. `mirror_status` shows the next attempt; `sync_mirror` with the mirror's name
+  tries at once, and a success resets the wait. A missing sign-in is checked every five minutes.
 
 ## Listening while the playlist changes
 

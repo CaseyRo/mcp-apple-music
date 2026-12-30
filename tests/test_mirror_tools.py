@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import datetime
 
@@ -13,7 +14,7 @@ from fastmcp.exceptions import ToolError
 import mcp_apple_music.server as srv
 from mcp_apple_music.config import settings
 from mcp_apple_music.mirror import Engine, Track
-from mcp_apple_music.rails import AppleError
+from mcp_apple_music.rails import AppleError, Read
 from mcp_apple_music.scheduler import Scheduler
 
 from .test_mirror import FakeApple, Matcher
@@ -186,8 +187,6 @@ async def test_health_names_an_invalid_entry(configured, tmp_path):
 
 
 async def test_loop_runs_while_the_server_runs(monkeypatch, tmp_path, apple, matcher):
-    import asyncio
-
     (tmp_path / "mirrors.yaml").write_text(MIRRORS)
     monkeypatch.setattr(settings, "mirrors_file", tmp_path / "mirrors.yaml")
     monkeypatch.setattr(settings, "mirrors_enabled", True)
@@ -207,6 +206,88 @@ async def test_loop_runs_while_the_server_runs(monkeypatch, tmp_path, apple, mat
         srv.scheduler().wake("rock")  # what the webhook does after storing
         await until(lambda: apple.playlists["p.1"] == ["A"])
     assert not srv.scheduler()._running  # stopped with the server
+
+
+async def test_sync_all_wakes_the_loop_and_returns_at_once(
+    monkeypatch, tmp_path, apple, matcher
+):
+    (tmp_path / "mirrors.yaml").write_text(MIRRORS)
+    monkeypatch.setattr(settings, "mirrors_file", tmp_path / "mirrors.yaml")
+    monkeypatch.setattr(settings, "mirrors_enabled", True)
+    engine = Engine(srv.store(), apple, matcher)
+    monkeypatch.setattr(srv, "engine", lambda: engine)
+    synced: list[str] = []
+    apple_answers = asyncio.Event()
+    apple_answers.set()
+
+    async def sync(m, removals=True):
+        await apple_answers.wait()
+        synced.append(m.name)
+
+    monkeypatch.setattr(engine, "sync", sync)
+
+    async def until(check) -> None:
+        for _ in range(100):
+            if check():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the loop did not get there")
+
+    async with Client(srv.mcp) as c:  # enters the server lifespan, so the loop runs
+        await until(lambda: len(synced) == 2)
+        synced.clear()
+        apple_answers.clear()  # Apple is slow: the call must not wait for it
+        out = await asyncio.wait_for(c.call_tool("sync_mirror", {}), timeout=2)
+        assert synced == [] and out.structured_content["results"] == []
+        assert "Woke the loop for 2 mirrors" in out.structured_content["summary"]
+        assert "mirror_status" in out.structured_content["summary"]
+        apple_answers.set()
+        await until(lambda: sorted(synced) == ["rock", "soul"])
+
+
+async def test_sync_all_without_a_running_loop_syncs_here(configured, apple):
+    push(configured, "A")
+    out = await call("sync_mirror")
+    assert [r["mirror"] for r in out["results"]] == ["rock", "soul"]
+    assert apple.playlists["p.1"] == ["A"]
+
+
+async def test_audit_takes_the_counts_from_one_request(
+    configured, apple, matcher, monkeypatch
+):
+    push(configured, "A", "B")
+    await call("sync_mirror", {"name": "rock"})
+    await call("sync_mirror", {"name": "soul"})
+    asked: list[str] = []
+    counts = {"p.1": 2, "p.2": 0}
+
+    async def library_playlists() -> Read:
+        asked.append("playlists")
+        return Read(
+            [{"id": k, "attributes": {"trackCount": n}} for k, n in counts.items()]
+        )
+
+    async def playlist_tracks(pid: str) -> Read:
+        asked.append(pid)
+        return await FakeApple.playlist_tracks(apple, pid)
+
+    monkeypatch.setattr(apple, "library_playlists", library_playlists, raising=False)
+    monkeypatch.setattr(apple, "playlist_tracks", playlist_tracks)
+    monkeypatch.setattr(srv, "apple_api", lambda: apple)
+    monkeypatch.setattr(srv, "apple_web", lambda: apple)
+    audit = (await call("mirror_audit"))["mirrors"]
+    assert [(a["playlist_tracks"], a["in_step"]) for a in audit] == [
+        (2, True),
+        (0, True),
+    ]
+    assert asked == ["playlists"]
+
+    # A count that is off is checked against the tracks before it's called out of step.
+    asked.clear()
+    counts["p.1"] = 3
+    (rock, _) = (await call("mirror_audit"))["mirrors"]
+    assert (rock["playlist_tracks"], rock["in_step"]) == (2, True)
+    assert asked == ["playlists", "p.1"]
 
 
 async def test_audit_counts_changes_and_checks_the_playlist(
