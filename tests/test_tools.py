@@ -18,7 +18,7 @@ from mcp_apple_music.config import settings
 from mcp_apple_music.library import Library
 from mcp_apple_music.store import APPLE_USER_TOKEN
 
-from .fakes import Apple, serve_web_player, web_token
+from .fakes import Apple, Playlist, playlist_track, serve_web_player, web_token
 
 SEARCH = "/v1/catalog/nl/search"
 LISTS = "/v1/me/library/playlists"
@@ -284,12 +284,7 @@ async def test_list_playlists_without_web_rail(rails):
 
 async def test_get_playlist_positions_and_paging(rails):
     rails.on("GET", MINE, 200, {"data": [playlist("p.mine", "Mine")]})
-    rails.on(
-        "GET",
-        TRACKS,
-        200,
-        {"data": [lib_song(f"i.{n}", str(n), f"T{n}") for n in range(1, 6)]},
-    )
+    Playlist(rails, TRACKS, [playlist_track(str(n)) for n in range(1, 6)])
     out = await call("get_playlist", {"playlist_id": "p.mine", "offset": 2, "limit": 2})
     assert [(t["position"], t["title"]) for t in out["tracks"]] == [
         (3, "T3"),
@@ -300,8 +295,44 @@ async def test_get_playlist_positions_and_paging(rails):
         True,
         5,
     )
-    assert "positions 3-4 of 5 tracks" in out["summary"]
+    assert "positions 3-4 of 5 tracks; these run 0 h 2 min." in out["summary"]
     assert "Not editable by this server" in out["summary"]
+    assert len(rails.sent(TRACKS)) == 1
+    whole = await call("get_playlist", {"playlist_id": "p.mine"})
+    assert "'Mine': 5 tracks, 0 h 5 min." in whole["summary"]
+
+
+@pytest.mark.parametrize(
+    ("args", "queries", "first", "n", "truncated"),
+    [
+        ({"limit": 15}, ["limit=15"], 1, 15, True),
+        ({"offset": 200}, ["limit=100&offset=200"], 201, 50, False),
+        ({"limit": 150}, ["limit=100", "offset=100"], 1, 150, True),
+    ],
+)
+async def test_get_playlist_fetches_only_the_pages_asked_for(
+    rails, args, queries, first, n, truncated
+):
+    rails.on("GET", MINE, 200, {"data": [playlist("p.mine", "Mine")]})
+    Playlist(rails, TRACKS, [playlist_track(str(i)) for i in range(250)])
+    out = await call("get_playlist", {"playlist_id": "p.mine", **args})
+    assert [str(r.url.query, "ascii") for r in rails.sent(TRACKS)] == queries
+    assert (out["tracks"][0]["position"], len(out["tracks"])) == (first, n)
+    assert (out["total"], out["truncated"]) == (250, truncated)
+
+
+async def test_get_playlist_without_a_total_or_past_the_end(rails):
+    rails.on("GET", MINE, 200, {"data": [playlist("p.mine", "Mine")]})
+    tracks = [playlist_track(str(i)) for i in range(250)]
+    Playlist(rails, TRACKS, tracks, total=False)
+    out = await call("get_playlist", {"playlist_id": "p.mine", "limit": 15})
+    assert (len(out["tracks"]), out["total"], out["truncated"]) == (15, 250, True)
+    out = await call("get_playlist", {"playlist_id": "p.mine", "offset": 300})
+    assert (out["tracks"], out["total"], out["truncated"]) == ([], 250, False)
+    # More counted than listed must not send the caller round for more for ever.
+    Playlist(rails, TRACKS, tracks, total=260)
+    out = await call("get_playlist", {"playlist_id": "p.mine", "offset": 200})
+    assert (len(out["tracks"]), out["truncated"]) == (50, False)
 
 
 # -- editing ------------------------------------------------------------------
@@ -439,6 +470,19 @@ async def test_add_by_ids_and_isrcs(rails):
         "100",
         "200",
     ]  # the ISRC given twice is added once
+
+
+async def test_add_to_a_long_playlist_reads_only_its_end(rails):
+    """1,900 tracks took 38 pages and 38 s; now three small reads, as for any length."""
+    srv.store().own("p.mine", "created")
+    Playlist(rails, TRACKS, [playlist_track(str(i)) for i in range(1900)])
+    out = await call("add_tracks", {"playlist_id": "p.mine", "song_ids": ["a", "b"]})
+    assert [(a["position"], a["catalog_id"]) for a in out["added"]] == [
+        (1901, "a"),
+        (1902, "b"),
+    ]
+    assert out["track_count_after"] == 1902
+    assert [r.method for r in rails.sent(TRACKS)] == ["GET", "GET", "POST", "GET"]
 
 
 async def test_add_keeps_explicit_repeats(rails):

@@ -28,10 +28,73 @@ class Apple:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         queue = self.routes[(request.method, request.url.path)]
-        return queue.pop(0) if len(queue) > 1 else queue[0]
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        return answer(request) if callable(answer) else answer
 
     def sent(self, path: str) -> list[httpx.Request]:
         return [r for r in self.requests if r.url.path == path]
+
+
+class Playlist:
+    """A library playlist that both rails read page by page, append to and remove from."""
+
+    def __init__(self, apple: Apple, path: str, tracks=(), total=True) -> None:
+        self.path = path
+        self.tracks = list(tracks)
+        self.total = (
+            total  # True: pages say the length; False: they don't; int: a wrong one
+        )
+        self.never_listed: set[str] = set()  # accepted, but never shows up
+        self.listed_as: dict[str, str] = {}  # the library's copy goes in instead
+        self.post_status = 204  # an error status still appends, as Apple's 5xx can
+        for method, answer in (
+            ("GET", self.page),
+            ("POST", self.append),
+            ("DELETE", self.remove),
+        ):
+            apple.routes[(method, path)] = [answer]
+
+    def page(self, request: httpx.Request) -> httpx.Response:
+        start = int(request.url.params.get("offset", 0))
+        end = start + int(request.url.params.get("limit", 100))
+        if not self.tracks[start:end]:
+            return httpx.Response(404, json={"errors": []})
+        body: dict = {"data": self.tracks[start:end]}
+        if end < len(self.tracks):
+            body["next"] = f"{self.path}?offset={end}"
+        if self.total is not False:
+            real = self.total is True
+            body["meta"] = {"total": len(self.tracks) if real else self.total}
+        return httpx.Response(200, json=body)
+
+    def append(self, request: httpx.Request) -> httpx.Response:
+        for d in json.loads(request.content)["data"]:
+            if d["id"] not in self.never_listed:
+                song = self.listed_as.get(d["id"], d["id"])
+                self.tracks.append(playlist_track(song))
+        return httpx.Response(self.post_status, json={"errors": [{"detail": "Oops"}]})
+
+    def remove(self, request: httpx.Request) -> httpx.Response:
+        gone = request.url.params["ids[library-songs]"]
+        self.tracks.remove(next(t for t in self.tracks if t["id"] == gone))
+        return httpx.Response(204)
+
+
+def playlist_track(catalog: str) -> dict:
+    return {
+        "id": f"i.{catalog}",
+        "type": "library-songs",
+        "attributes": {
+            "name": f"T{catalog}",
+            "artistName": "Artist",
+            "durationInMillis": 60_000,
+            "playParams": {
+                "id": f"i.{catalog}",
+                "isLibrary": True,
+                "catalogId": catalog,
+            },
+        },
+    }
 
 
 class Clock:

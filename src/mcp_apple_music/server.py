@@ -38,9 +38,11 @@ from .mirror_config import ConfigError, Mirror
 from .mirror_config import load as load_mirrors
 from .mirror_config import loads as load_mirrors_inline
 from .rails import (
+    API,
     AppleError,
     RailUnavailable,
     RateLimited,
+    Read,
     UserTokenMissing,
     UserTokenRejected,
 )
@@ -747,23 +749,20 @@ async def _add(
                 + (f" Unmatched: {', '.join(unmatched)}." if unmatched else "")
                 + (f" Not ISRCs: {', '.join(invalid)}." if invalid else "")
             )
-        result = await library().add_tracks(playlist_id, ids)
-    if result.tracks is None:
+        result = await library().add_at_end(playlist_id, ids)
+    if result.read_error:
         raise ToolError(
-            f"Apple accepted the add, but reading the playlist back failed ({result.reason}). "
+            f"Apple accepted the add, but reading the playlist back failed ({result.read_error}). "
             "The songs probably landed: check with get_playlist before retrying, "
             "since a retry adds duplicates."
         )
-    if not result.ok:
+    if result.missing:
         raise ToolError(
             f"Apple accepted the add, but after several seconds the playlist doesn't show "
-            f"{len(result.failed)} of {len(ids)}: {', '.join(result.failed)}. They may still "
+            f"{len(result.missing)} of {len(ids)}: {', '.join(result.missing)}. They may still "
             "appear: check with get_playlist before retrying, since a retry can duplicate "
             "them. If they never appear, the ID is not a catalog song in this storefront."
         )
-    # Appends land at the end, in order.
-    tail = result.tracks[-len(ids) :]
-    first_pos = len(result.tracks) - len(ids) + 1
     note = ""
     if unmatched or invalid:
         note = " Skipped" + (
@@ -775,13 +774,13 @@ async def _add(
             + "."
         )
     return PlaylistChange(
-        summary=f"Added {len(ids)} songs at the end of {playlist_id} via the {result.rail} "
+        summary=f"Added {len(ids)} songs at the end of {playlist_id} via the {API} "
         f"rail; re-read and confirmed.{note}",
         playlist_id=playlist_id,
-        rail=result.rail,
+        rail=API,
         confirmation="read_back",
-        added=[_change(first_pos + i, m.song(t)) for i, t in enumerate(tail)],
-        track_count_after=len(result.tracks),
+        added=[_change(position, m.song(t)) for position, t in result.landed],
+        track_count_after=result.count,
         unmatched_isrcs=unmatched,
         invalid_isrcs=invalid,
     )
@@ -938,27 +937,31 @@ async def get_playlist(
     with _apple_errors():
         api = apple_api()
         resource = await api.library_playlist(playlist_id)
-        everything = (await api.playlist_tracks(playlist_id)).data
+        read = await api.playlist_tracks(playlist_id, offset, limit)
+        if read.total is None:  # Apple didn't say, or ``offset`` is past the end
+            everything = (await api.playlist_tracks(playlist_id)).data
+            read = Read(everything[offset : offset + limit], total=len(everything))
     info = _playlist_info(resource)
-    info.track_count = len(everything)
-    page = everything[offset : offset + limit]
+    info.track_count = read.total
     tracks = [
         PlaylistTrack(position=offset + i + 1, **m.song(t).model_dump())
-        for i, t in enumerate(page)
+        for i, t in enumerate(read.data)
     ]
-    minutes = sum(m.song(t).duration_seconds or 0 for t in everything) // 60
+    minutes = sum(t.duration_seconds or 0 for t in tracks) // 60
+    length = f"{minutes // 60} h {minutes % 60} min"
     shown = (
-        f"positions {offset + 1}-{offset + len(tracks)} of "
-        if len(tracks) < len(everything)
-        else ""
+        f"positions {offset + 1}-{offset + len(tracks)} of {read.total} tracks; these run {length}"
+        if len(tracks) < read.total
+        else f"{read.total} tracks, {length}"
     )
     return PlaylistTracks(
-        summary=f"'{info.name}': {shown}{len(everything)} tracks, {minutes // 60} h {minutes % 60} min."
+        summary=f"'{info.name}': {shown}."
         + ("" if info.editable else " Not editable by this server."),
         playlist=info,
         tracks=tracks,
-        total=len(everything),
-        truncated=offset + len(tracks) < len(everything),
+        total=read.total,
+        # A short page is the end, whatever total Apple gives.
+        truncated=len(tracks) == limit and offset + limit < read.total,
     )
 
 

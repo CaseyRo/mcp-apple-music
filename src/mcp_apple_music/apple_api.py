@@ -99,9 +99,7 @@ class AppleMusicAPI(RailClient):
         return self.throttle.label(songs)
 
     async def library_playlists(self) -> Read:
-        return self.throttle.label(
-            await self._pages("/v1/me/library/playlists", limit=100)
-        )
+        return await self._pages("/v1/me/library/playlists", limit=100)
 
     async def library_playlist(self, playlist_id: str) -> dict:
         resp = await self._request(
@@ -109,12 +107,16 @@ class AppleMusicAPI(RailClient):
         )
         return resp.json()["data"][0]
 
-    async def playlist_tracks(self, playlist_id: str) -> Read:
-        """Tracks in playlist order. Apple answers 404 for an empty playlist."""
-        return self.throttle.label(
-            await self._pages(
-                f"/v1/me/library/playlists/{playlist_id}/tracks", limit=100
-            )
+    async def playlist_tracks(
+        self, playlist_id: str, offset: int = 0, limit: int | None = None
+    ) -> Read:
+        """Tracks in playlist order: all, or up to ``limit`` of them from ``offset``.
+        Apple answers 404 for an empty playlist."""
+        params = {"limit": min(limit or 100, 100)}
+        if offset:
+            params["offset"] = offset
+        return await self._pages(
+            f"/v1/me/library/playlists/{playlist_id}/tracks", want=limit, **params
         )
 
     # -- writes --------------------------------------------------------------
